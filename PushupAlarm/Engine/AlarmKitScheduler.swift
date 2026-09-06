@@ -1,0 +1,899 @@
+import Foundation
+
+#if canImport(AlarmKit)
+import AlarmKit
+import AppIntents
+import SwiftUI
+import UserNotifications
+
+/// iOS 26+ AlarmKit integration — the app's ONE AND ONLY alarm system.
+///
+/// The system daemon owns alarm delivery, so an alarm rings in EVERY app state
+/// (open, backgrounded, force-quit / swiped away, phone locked, silent switch,
+/// Do Not Disturb / Focus) without any special entitlement. The app's job is
+/// only to keep the daemon's registrations matching the alarm list, and to
+/// take over with the pushup challenge once its own code is running.
+///
+/// ## Design: exactly ONE registration per enabled alarm
+///
+///   • One-off alarm      → one `.fixed(nextOccurrence)` registration.
+///   • Repeating alarm    → one `.relative(weekly)` registration. The system
+///     handles every future occurrence itself; the app does NOT need to run
+///     between fires.
+///
+/// ## Design: diff-based, idempotent sync
+///
+/// `sync(alarms:)` compares a persisted fingerprint of what each alarm SHOULD
+/// look like in the daemon against what is actually registered, and then:
+///
+///   • **Untouched alarms are left alone.** A routine sync (app open, toggle
+///     of a different alarm, launch) performs ZERO daemon writes for alarms
+///     whose schedule didn't change. This is the core reliability property:
+///     the previous design cancelled and re-registered everything on every
+///     change, and every unnecessary write was a chance to lose an alarm.
+///   • **A changed alarm is re-registered add-first.** The new registration
+///     (fresh UUID — never reuse a scheduling id) is scheduled and VERIFIED
+///     against the daemon's own list before the old one is cancelled, so
+///     there is never a moment where an edited alarm has no registration.
+///   • **Orphans are cleaned up.** Registrations the app no longer wants
+///     (deleted/disabled alarms, leftovers from older builds) are cancelled —
+///     but an ALERTING registration is never touched by sync; stopping a ring
+///     is exclusively `AlarmEngine`'s decision.
+///
+/// Syncs are strictly serialized and generation-tagged: a superseded sync
+/// aborts before writing, so two rapid edits can never interleave writes.
+@available(iOS 26.0, *)
+@MainActor
+final class AlarmKitScheduler {
+    static let shared = AlarmKitScheduler()
+    private init() { loadState() }
+
+    /// `UserDefaults.standard` key the "Do workout" App Intent writes so the
+    /// engine knows which alarm to challenge once the app is frontmost.
+    static let pendingChallengeKey = AppSettings.pendingChallengeKey
+
+    private let manager = AlarmManager.shared
+    private var observationTask: Task<Void, Never>?
+
+    /// Read the daemon's alarm list OFF the main thread. A synchronous
+    /// `manager.alarms` read on the MainActor can stall for many SECONDS on a
+    /// cold daemon connection (first launch), freezing the entire UI — iOS
+    /// even logs "System gesture gate timed out" and replays the user's
+    /// queued taps afterwards. Every main-thread path reads through this.
+    private nonisolated static func daemonAlarms() async -> [AlarmKit.Alarm]? {
+        await Task.detached(priority: .userInitiated) {
+            try? AlarmManager.shared.alarms
+        }.value
+    }
+
+    /// Empty metadata — everything is keyed off the alarm id.
+    struct Metadata: AlarmMetadata {}
+
+    // MARK: - Persisted registration state
+
+    /// What we believe the daemon holds for one app alarm.
+    private struct Registration: Codable, Equatable {
+        var kitID: UUID          // the daemon-side scheduling id (always fresh)
+        var fingerprint: String  // encodes the schedule we registered
+    }
+
+    /// App alarm id → its single daemon registration. Persisted so an alerting
+    /// alarm can be resolved right after a cold launch, before the first sync.
+    private var registrations: [UUID: Registration] = [:]
+    private let stateKey = "alarmKitRegistrations.v2"
+
+    /// App alarm id → its pending "re-arm" CHAIN of one-shot registrations:
+    /// the head is the near guard (~15 s out, refreshed by the engine while a
+    /// challenge is alive) and the tail is `chainSize` further one-shots every
+    /// `chainSpacing`, so the system keeps firing full-screen alarms with
+    /// ZERO app involvement — even if the user never touches an alert again.
+    /// Persisted, because `RearmOnStopIntent` usually runs in a fresh
+    /// BACKGROUND launch of the app, and the map must survive into the next
+    /// real launch so the engine can resolve/cancel these registrations.
+    private var rearms: [UUID: [UUID]] = [:]
+    private let rearmsKey = "alarmKitRearms.v2"
+    /// Pre-chain persisted format: ONE re-arm registration per alarm.
+    private let legacyRearmsKey = "alarmKitRearms.v1"
+
+    private func loadState() {
+        if let data = UserDefaults.standard.data(forKey: stateKey),
+           let decoded = try? JSONDecoder().decode([UUID: Registration].self, from: data) {
+            registrations = decoded
+        }
+        if let data = UserDefaults.standard.data(forKey: rearmsKey),
+           let decoded = try? JSONDecoder().decode([UUID: [UUID]].self, from: data) {
+            rearms = decoded
+        } else if let data = UserDefaults.standard.data(forKey: legacyRearmsKey),
+                  let decoded = try? JSONDecoder().decode([UUID: UUID].self, from: data) {
+            rearms = decoded.mapValues { [$0] }   // migrate: single re-arm → chain of one
+        }
+    }
+
+    private func saveState() {
+        if let data = try? JSONEncoder().encode(registrations) {
+            UserDefaults.standard.set(data, forKey: stateKey)
+        }
+        if let data = try? JSONEncoder().encode(rearms) {
+            UserDefaults.standard.set(data, forKey: rearmsKey)
+            UserDefaults.standard.removeObject(forKey: legacyRearmsKey)
+        }
+    }
+
+    /// Resolve a daemon scheduling id back to the app's alarm id.
+    ///
+    /// Reloads persisted state first: `RearmOnStopIntent` runs in a SEPARATE
+    /// background launch of the app, so a re-arm it registered while this
+    /// process was suspended only exists on disk. The maps are tiny, so the
+    /// re-decode is negligible.
+    private func appAlarmID(for kitID: UUID) -> UUID {
+        loadState()
+        if let match = registrations.first(where: { $0.value.kitID == kitID }) {
+            return match.key
+        }
+        if let match = rearms.first(where: { $0.value.contains(kitID) }) {
+            return match.key
+        }
+        // Fallback for registrations made by older builds, where the
+        // scheduling id WAS the app alarm id.
+        return kitID
+    }
+
+    // MARK: - Authorization
+
+    var isAuthorized: Bool { manager.authorizationState == .authorized }
+
+    /// The system hasn't asked yet — its own prompt is still available.
+    var isUndetermined: Bool { manager.authorizationState == .notDetermined }
+
+    /// Ask for permission if we haven't yet. Returns whether we're authorized.
+    @discardableResult
+    func requestAuthorizationIfNeeded() async -> Bool {
+        switch manager.authorizationState {
+        case .authorized:
+            return true
+        case .denied:
+            return false
+        case .notDetermined:
+            do { return try await manager.requestAuthorization() == .authorized }
+            catch { AlarmDiagnostics.log("⚠️ AlarmKit authorization failed — \(error)"); return false }
+        @unknown default:
+            return false
+        }
+    }
+
+    // MARK: - Sync (diff-based, serialized, generation-tagged)
+
+    private var syncTask: Task<Void, Never>?
+    private var generation = 0
+
+    /// Make the daemon's registrations match the app's enabled alarms.
+    /// Idempotent: calling it with an unchanged alarm list performs no daemon
+    /// writes at all. Serialized: syncs run one at a time, and a sync that has
+    /// been superseded by a newer one aborts without touching the daemon.
+    func sync(alarms: [Alarm]) {
+        guard isAuthorized else {
+            // Loud on purpose: without authorization the app has NO alarm
+            // system and nothing will ring.
+            AlarmDiagnostics.log("⚠️ sync SKIPPED — not authorized (state: \(manager.authorizationState)). NO alarms are scheduled with the system.")
+            return
+        }
+        generation += 1
+        let gen = generation
+        let enabled = alarms.filter(\.isEnabled)
+        let previous = syncTask
+
+        syncTask = Task { @MainActor in
+            await previous?.value
+            guard gen == self.generation else { return }   // superseded — skip
+            await self.performSync(enabled, generation: gen)
+        }
+    }
+
+    private func performSync(_ enabled: [Alarm], generation gen: Int) async {
+        // Pick up state written by an intent's background launch while this
+        // process was suspended (see `appAlarmID`); without this, the sync
+        // below could treat a fresh re-arm as an orphan or overwrite it.
+        loadState()
+
+        // Desired daemon state: one (schedule, fingerprint) per enabled alarm.
+        var desired: [UUID: (schedule: AlarmKit.Alarm.Schedule, fingerprint: String, alarm: Alarm)] = [:]
+        for alarm in enabled {
+            if let plan = desiredRegistration(for: alarm) {
+                desired[alarm.id] = (plan.schedule, plan.fingerprint, alarm)
+            }
+        }
+
+        // What the daemon actually holds right now (read off-main; a cold
+        // daemon connection can stall for seconds).
+        guard let daemonAlarms = await Self.daemonAlarms() else {
+            AlarmDiagnostics.log("⚠️ sync aborted — could not read the daemon's alarm list")
+            return
+        }
+        let daemonIDs = Set(daemonAlarms.map(\.id))
+        let alertingIDs = Set(daemonAlarms.filter { $0.state == .alerting }.map(\.id))
+
+        // Prune chain members no longer in the daemon (fired, or an earlier
+        // cancel got them). An alerting member stays mapped so the engine can
+        // resolve it to its app alarm.
+        for (appID, chain) in rearms {
+            let live = chain.filter { daemonIDs.contains($0) }
+            if live.isEmpty { rearms.removeValue(forKey: appID) }
+            else if live.count != chain.count { rearms[appID] = live }
+        }
+
+        // Pass 1 — ensure every enabled alarm has a live, correct registration.
+        for (appID, plan) in desired {
+            guard gen == self.generation else { return }   // superseded mid-flight
+
+            let current = registrations[appID]
+            let currentIsLive = current.map { daemonIDs.contains($0.kitID) } ?? false
+            let currentIsAlerting = current.map { alertingIDs.contains($0.kitID) } ?? false
+
+            // Never touch an alarm that is ringing RIGHT NOW — the engine owns
+            // stopping it, and the post-ring reschedule will fix it up.
+            if currentIsAlerting { continue }
+
+            // Registration exists in the daemon with the exact schedule we
+            // want → leave it completely alone.
+            if currentIsLive, current?.fingerprint == plan.fingerprint { continue }
+
+            // Something is off (edited schedule, registration lost, one-off
+            // date rolled over) → register the NEW one first, verify it
+            // landed, and only then cancel the old one.
+            let reason: String
+            if current == nil { reason = "new alarm" }
+            else if !currentIsLive { reason = "registration MISSING from daemon" }
+            else { reason = "schedule changed" }
+            AlarmDiagnostics.log("Sync: (re)registering \(plan.alarm.displayTime) (\(plan.alarm.repeatSummary)) — \(reason)")
+            if let newKitID = await scheduleVerified(plan.alarm, schedule: plan.schedule) {
+                let old = current?.kitID
+                registrations[appID] = Registration(kitID: newKitID, fingerprint: plan.fingerprint)
+                saveState()
+                if let old, old != newKitID, daemonIDs.contains(old) {
+                    try? manager.cancel(id: old)
+                }
+            }
+            // On total failure the old registration (if any) is deliberately
+            // left in place — a stale ring beats no ring.
+        }
+
+        guard gen == self.generation else { return }
+
+        // Pass 2 — cancel daemon registrations we no longer want: deleted or
+        // disabled alarms, superseded ids, and leftovers from older builds.
+        // A pending re-arm for a still-enabled alarm is WANTED — the whole
+        // point is that it fires with no app involvement — so it is spared
+        // here; the engine cancels re-arms explicitly once a challenge is
+        // engaged or resolved.
+        let wantedKitIDs = Set(desired.keys.compactMap { registrations[$0]?.kitID })
+        let wantedRearmIDs = Set(desired.keys.flatMap { rearms[$0] ?? [] })
+        for daemonAlarm in daemonAlarms {
+            guard gen == self.generation else { return }
+            if wantedKitIDs.contains(daemonAlarm.id) { continue }
+            if wantedRearmIDs.contains(daemonAlarm.id) { continue }
+            if daemonAlarm.state == .alerting { continue }   // engine's job
+            AlarmDiagnostics.log("Sync: cancelling unwanted daemon registration [\(daemonAlarm.id.uuidString.prefix(8))]")
+            try? manager.cancel(id: daemonAlarm.id)
+        }
+
+        // Drop mapping entries for alarms that are gone or disabled.
+        for appID in registrations.keys where desired[appID] == nil {
+            registrations.removeValue(forKey: appID)
+        }
+        for appID in rearms.keys where desired[appID] == nil {
+            rearms.removeValue(forKey: appID)
+        }
+        saveState()
+    }
+
+    /// READ-ONLY health check: does the daemon hold the expected registration
+    /// for every enabled alarm? Used on app activation; a `false` answer makes
+    /// the engine run a real sync (which is itself minimal-touch).
+    func verify(alarms: [Alarm]) async -> Bool {
+        guard isAuthorized else { return false }
+        guard let daemonIDs = (await Self.daemonAlarms()).map({ Set($0.map(\.id)) }) else { return false }
+        return alarms.filter(\.isEnabled).allSatisfy { alarm in
+            guard let plan = desiredRegistration(for: alarm) else { return true }
+            guard let reg = registrations[alarm.id], daemonIDs.contains(reg.kitID) else { return false }
+            return reg.fingerprint == plan.fingerprint
+        }
+    }
+
+    // MARK: - Stopping / cancelling
+
+    /// Stop a ringing alarm, addressed by the APP's alarm id. Only alarms that
+    /// are currently ALERTING are touched — a scheduled future occurrence can
+    /// never be cancelled by this call. Safe to call any time.
+    ///
+    /// Note for repeating alarms: `stop` ends this occurrence only; the weekly
+    /// relative registration stays scheduled for the next occurrence.
+    func stop(alarmID appID: UUID) {
+        Task { @MainActor in
+            guard let daemonAlarms = await Self.daemonAlarms() else { return }
+            for a in daemonAlarms where a.state == .alerting && self.appAlarmID(for: a.id) == appID {
+                AlarmDiagnostics.log("Stopping alerting daemon registration [\(a.id.uuidString.prefix(8))] for app alarm \(appID.uuidString.prefix(8))")
+                try? self.manager.stop(id: a.id)
+            }
+        }
+    }
+
+    // MARK: - Observing
+
+    /// Observe alarm state and call `onAlerting(appAlarmID)` the instant one
+    /// starts ringing, so the engine can present the challenge + loud in-app
+    /// audio. Self-healing: if the update stream ever ends, it is re-opened.
+    func startObserving(onAlerting: @escaping (UUID) -> Void) {
+        observationTask?.cancel()
+        observationTask = Task { @MainActor in
+            while !Task.isCancelled {
+                for await alarms in self.manager.alarmUpdates {
+                    for alarm in alarms where alarm.state == .alerting {
+                        onAlerting(self.appAlarmID(for: alarm.id))
+                    }
+                }
+                // The stream ended (it normally never should). Back off a beat
+                // and re-open it so foreground alerting never goes unwatched.
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    /// The APP alarm id of any alarm ringing right now.
+    func currentlyAlertingID() async -> UUID? {
+        guard let kitID = (await Self.daemonAlarms())?.first(where: { $0.state == .alerting })?.id
+        else { return nil }
+        return appAlarmID(for: kitID)
+    }
+
+    // MARK: - Desired schedule per alarm
+
+    /// The single registration an enabled alarm should have, plus a stable
+    /// fingerprint used to detect when it needs re-registering.
+    ///
+    ///   • Repeating: a weekly relative schedule. Fingerprint is time+days, so
+    ///     it stays valid forever until the user edits the alarm.
+    ///   • One-off: a fixed date at the next occurrence. Fingerprint embeds
+    ///     that exact date; once the date has passed (fired, or missed), the
+    ///     recomputed fingerprint differs and the next sync re-registers the
+    ///     following occurrence.
+    /// The fingerprint embeds the iOS version the registration was made on:
+    /// there are known AlarmKit regressions where registrations made on an
+    /// older iOS go silent after an OS update (e.g. FB21273655 — alarms set
+    /// on 26.1 never fire after updating to 26.2). Baking the version in
+    /// means the first sync after ANY OS update re-registers every alarm
+    /// fresh (add-first + verified, as always), so that whole class of bug
+    /// cannot silently eat an alarm.
+    private static let osTag: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "os\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }()
+
+    private func desiredRegistration(for alarm: Alarm) -> (schedule: AlarmKit.Alarm.Schedule, fingerprint: String)? {
+        if alarm.repeatDays.isEmpty {
+            guard let fire = alarm.nextFireDate() else { return nil }
+            let schedule = AlarmKit.Alarm.Schedule.fixed(fire)
+            // ":c6" = config generation 6 (adds the language tag, so a language
+            // change re-registers alarms with a translated alert; c5 = OS tag; c4 = "Do
+            // workout" stop control that opens the challenge; c3 = honest
+            // white Stop; c2 = no-snooze + re-arm). Bumping it makes the next
+            // sync re-register every alarm scheduled with an older config.
+            let fingerprint = "once:\(Int(fire.timeIntervalSince1970)):c6:\(AppLanguage.current.rawValue):\(Self.osTag)"
+            return (schedule, fingerprint)
+        } else {
+            let time = AlarmKit.Alarm.Schedule.Relative.Time(hour: alarm.hour, minute: alarm.minute)
+            let weekdays = alarm.repeatDays.sorted().map(Self.localeWeekday(_:))
+            let schedule = AlarmKit.Alarm.Schedule.relative(
+                AlarmKit.Alarm.Schedule.Relative(time: time, repeats: .weekly(weekdays))
+            )
+            let days = alarm.repeatDays.sorted().map { String($0.rawValue) }.joined(separator: ",")
+            let fingerprint = "weekly:\(alarm.hour):\(alarm.minute):\(days):c6:\(AppLanguage.current.rawValue):\(Self.osTag)"
+            return (schedule, fingerprint)
+        }
+    }
+
+    // MARK: - Scheduling one registration (verified)
+
+    /// Schedule ONE registration with a FRESH scheduling id, awaited, then
+    /// VERIFIED against the daemon's own list. A registration that silently
+    /// didn't land is cleaned up and retried — a transient daemon error can't
+    /// eat an alarm. Returns the scheduling id on success, nil on exhaustion.
+    private func scheduleVerified(
+        _ alarm: Alarm,
+        schedule alarmSchedule: AlarmKit.Alarm.Schedule,
+        attempts: Int = 3
+    ) async -> UUID? {
+        await scheduleVerified(
+            appID: alarm.id,
+            label: "\(alarm.id) (\(alarm.hour):\(String(format: "%02d", alarm.minute)))",
+            schedule: alarmSchedule,
+            attempts: attempts)
+    }
+
+    /// Core of `scheduleVerified`, keyed only on the app alarm id so re-arms
+    /// (which run in an intent's background launch, without loading the alarm
+    /// store) can use the same land-verified retry loop.
+    private func scheduleVerified(
+        appID: UUID,
+        label: String,
+        schedule alarmSchedule: AlarmKit.Alarm.Schedule,
+        attempts: Int = 3
+    ) async -> UUID? {
+        let configuration = configuration(stopID: appID, schedule: alarmSchedule)
+
+        for attempt in 1...attempts {
+            let kitID = UUID()   // fresh id every attempt — never collides
+            do {
+                _ = try await manager.schedule(id: kitID, configuration: configuration)
+
+                // Read back from the daemon: did the registration actually land?
+                //
+                // CRITICAL: only distrust the schedule() call when the daemon
+                // list was READ SUCCESSFULLY and definitively lacks the id. If
+                // the read itself fails (or lags), TRUST the successful
+                // schedule() — cancelling a possibly-live registration on the
+                // strength of a failed read is the one way this code can eat
+                // an alarm.
+                guard let daemonList = await Self.daemonAlarms() else {
+                    AlarmDiagnostics.log("Scheduled \(label) as [\(kitID.uuidString.prefix(8))] (verification read failed — trusting schedule())")
+                    return kitID
+                }
+                if daemonList.contains(where: { $0.id == kitID }) {
+                    AlarmDiagnostics.log("Scheduled \(label) as [\(kitID.uuidString.prefix(8))] ✓ verified in daemon")
+                    return kitID
+                }
+                // Definitively absent after a "successful" call. On the FINAL
+                // attempt, keep the unverified registration anyway — the read
+                // may be stale, and a possibly-live registration beats none.
+                if attempt == attempts {
+                    AlarmDiagnostics.log("⚠️ \(label) as [\(kitID.uuidString.prefix(8))] not visible in daemon after final attempt — KEEPING it (read may be stale)")
+                    return kitID
+                }
+                try? manager.cancel(id: kitID)
+                AlarmDiagnostics.log("Attempt \(attempt)/\(attempts) — schedule returned but didn't land for \(label); retrying")
+            } catch {
+                AlarmDiagnostics.log("Attempt \(attempt)/\(attempts) FAILED for \(label) — \(error)")
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        AlarmDiagnostics.log("❌ EXHAUSTED retries — \(label) could not be (re)scheduled")
+        return nil
+    }
+
+    // MARK: - Configuration builder
+
+    private func configuration(
+        stopID appID: UUID,
+        schedule alarmSchedule: AlarmKit.Alarm.Schedule
+    ) -> AlarmManager.AlarmConfiguration<Metadata> {
+        // The alert has exactly ONE button:
+        //   • The system-REQUIRED stop control (Apple platform rule:
+        //     `AlarmPresentation.Alert` won't build without a stopButton) —
+        //     relabeled "Do workout": its `stopIntent` opens the app STRAIGHT
+        //     into the pushup challenge, so on the lock screen the slide
+        //     gesture is effectively "slide to do your workout", not an exit.
+        //     (The "slide to …" chrome itself is system-drawn; the label text
+        //     is ours, but any fixed system wording on a given surface is not
+        //     changeable.) A daemon re-arm is scheduled as a safety net in
+        //     case the foreground hop is abandoned at the unlock prompt.
+        //   • There is deliberately NO secondary (snooze) button.
+        let alert = AlarmPresentation.Alert(
+            title: LocalizedStringResource(stringLiteral: L("Time to move 💪")),
+            stopButton: AlarmButton(
+                text: LocalizedStringResource(stringLiteral: L("Do workout")),
+                textColor: .white,
+                systemImageName: "figure.strengthtraining.traditional"
+            )
+        )
+
+        let attributes = AlarmAttributes<Metadata>(
+            presentation: AlarmPresentation(alert: alert),
+            metadata: Metadata(),
+            tintColor: Color(red: 0.46, green: 0.43, blue: 0.94)
+        )
+
+        // `stopIntent` is the teeth: when the user taps Stop, the system stops
+        // that occurrence AND runs `RearmOnStopIntent` in a background launch
+        // of the app — which immediately schedules a fresh one-shot
+        // registration `rearmDelay` seconds out, carrying the same stop
+        // intent. Stopping the re-arm re-arms again; the loop only ends when
+        // the app comes to the front and the challenge takes over.
+        // NOTE on ordering: this SDK's AlarmConfiguration initializer wants
+        // `stopIntent` and `secondaryIntent` BEFORE `sound`.
+        // NOTE on sound: AlarmKit custom sounds must be an mp3/caf in the app
+        // bundle (it does not accept .aiff; .wav is unreliable). Our shipped
+        // tones are .wav, so the system alarm sound is used here. The app's own
+        // loud per-alarm tone takes over the moment the challenge is engaged.
+        return AlarmManager.AlarmConfiguration(
+            countdownDuration: nil,
+            schedule: alarmSchedule,
+            attributes: attributes,
+            stopIntent: RearmOnStopIntent(alarmID: appID.uuidString),
+            secondaryIntent: nil,
+            sound: .default
+        )
+    }
+
+    // MARK: - Re-arm on Stop ("X buys one minute")
+
+    /// How long after a Stop (X) tap the alarm rings again. Kept short:
+    /// stopping the system alert defers the pushups by seconds, not minutes.
+    private let rearmDelay: TimeInterval = 15
+
+    /// Called by `RearmOnStopIntent` right after the user stopped the alert.
+    /// Schedules a fresh re-arm CHAIN starting `rearmDelay` out. Runs in
+    /// whatever process the intent got (usually a background launch), so it
+    /// relies only on persisted state — never on the alarm store being loaded.
+    func rearmAfterStop(alarmID appID: UUID) async {
+        loadState()   // the intent may resume a suspended process with stale maps
+        // Only re-arm alarms this app still tracks — a stale intent from a
+        // deleted alarm must not resurrect it. (`registrations` keeps its
+        // entry for an enabled alarm even after a one-off fires; `rearms`
+        // covers stopping a re-arm whose original entry has since rolled.)
+        guard registrations[appID] != nil || rearms[appID] != nil else {
+            AlarmDiagnostics.log("Stop-slide re-arm IGNORED — alarm \(appID.uuidString.prefix(8)) is no longer tracked")
+            return
+        }
+        await rearm(appID: appID, after: rearmDelay, label: "re-arm")
+    }
+
+    /// GUARD registration: the engine calls this the moment it takes over a
+    /// ring (it stops the system alert and plays its own tone — which dies
+    /// with the process), and again every few seconds while the challenge is
+    /// up. The daemon therefore ALWAYS holds a live registration ~`after`
+    /// seconds out while pushups are owed: swiping the app away mid-challenge
+    /// just means the system rings again within seconds. Finishing the
+    /// pushups (or the grace exit) cancels it via `cancelRearm(for:)`.
+    func armGuard(for appID: UUID, after seconds: TimeInterval = 15) async {
+        await rearm(appID: appID, after: seconds, label: "guard")
+    }
+
+    // MARK: - Re-ring chain
+
+    /// Behind the near guard, `chainSize` further one-shot registrations
+    /// spaced `chainSpacing` apart. 20 × 30 s ≈ 10 minutes of full-screen
+    /// SYSTEM ALARMS that fire with zero app involvement — total inaction
+    /// (alert never touched, app force-quit) still rings every 30 s until the
+    /// chain runs out. The chain is the LOCKED-screen channel: a locked or
+    /// screen-off phone gets the full loud alert. On an UNLOCKED, screen-on
+    /// phone an AlarmKit fire is one short vibration with no sound (AlarmKit
+    /// limitation, developer forums thread 808260) — the notification volley
+    /// below is the audible channel for that state. Neither channel can be
+    /// conditioned on lock state, so both always fire; the volley is offset
+    /// to land BETWEEN chain members so a locked phone hears one coherent
+    /// alarm rather than a pile-up.
+    private static let chainSize = 20
+    private static let chainSpacing: TimeInterval = 30
+
+    /// How often the tail is re-based. The engine refreshes the guard every
+    /// ~5 s while a challenge is alive; rewriting all 20 tail members each
+    /// time would hammer the daemon, so the tail is only rewritten once this
+    /// stale. Kept well under the tail's head start (guard delay +
+    /// `chainSpacing`), so a live, refreshing app never lets a member fire.
+    private static let tailRefreshInterval: TimeInterval = 20
+
+    /// When each alarm's tail was last (re)scheduled. In-memory only: a fresh
+    /// process (intent background launch, next real launch) re-bases the tail
+    /// on its first re-arm, which is exactly right.
+    private var lastTailRefresh: [UUID: Date] = [:]
+
+    /// How often the notification BURST is re-based. It is a dead-man's
+    /// switch, so it must be re-written before its first banner lands — but
+    /// re-writing all 24 requests on EVERY ~5 s guard refresh was the single
+    /// biggest source of daemon traffic during a challenge. With the first
+    /// banner at guard + 14 s (≈ 29 s out) and a re-base every ~12 s (10 s
+    /// interval on a 6 s tick grid), a main-thread stall of up to ~17 s
+    /// still can't let a banner fire while the app is alive — at half the
+    /// writes.
+    private static let burstRefreshInterval: TimeInterval = 10
+    private var lastBurstRefresh: [UUID: Date] = [:]
+
+    /// Shared core of `rearmAfterStop` / `armGuard`: replace this alarm's
+    /// pending re-arm chain with a fresh one — a land-VERIFIED near guard
+    /// `seconds` out (the critical member), plus a tail of `chainSize`
+    /// one-shots every `chainSpacing` behind it (redundancy in depth: a lost
+    /// tail member widens one gap, it never silences the alarm).
+    ///
+    /// ORDER IS LIFE-CRITICAL: NEW registrations are scheduled FIRST, and old
+    /// ones are cancelled only after the new guard has verifiably landed in
+    /// the daemon. The reverse order (cancel, then schedule) had a fatal
+    /// race: killing the app between the two steps left the daemon holding
+    /// NOTHING to fire — and cancelling a guard at the exact moment it had
+    /// started ALERTING silenced it outright (one quiet vibration, then
+    /// nothing). With schedule-first, a process death at any instant leaves
+    /// at least one live registration; the worst case is extra rings, never
+    /// zero.
+    private func rearm(appID: UUID, after seconds: TimeInterval, label: String) async {
+        guard isAuthorized else { return }
+
+        // Snapshot the existing chain — do NOT cancel anything yet.
+        let old = rearms[appID] ?? []
+
+        // 1. The near guard (chain head), land-verified `seconds` out.
+        let fire = Date().addingTimeInterval(seconds)
+        guard let guardID = await scheduleVerified(
+            appID: appID,
+            label: "\(label) \(appID)",
+            schedule: .fixed(fire)
+        ) else {
+            // The new guard never landed — keep the old chain untouched.
+            AlarmDiagnostics.log("⚠️ \(label) for \(appID.uuidString.prefix(8)) failed to land — keeping the previous chain")
+            return
+        }
+
+        // Track the new guard immediately, carrying the old tail forward, so
+        // a process death during the tail work below loses nothing.
+        var tail = Array(old.dropFirst())
+        rearms[appID] = [guardID] + tail
+        saveState()
+
+        // Audible half for an UNLOCKED phone: refreshed while this process
+        // is alive so the burst only ever fires once it is dead.
+        if Date().timeIntervalSince(lastBurstRefresh[appID] ?? .distantPast) > Self.burstRefreshInterval {
+            await scheduleVolleyBurst(appID: appID, firstAt: seconds)
+            lastBurstRefresh[appID] = Date()
+        }
+
+        // 2. The tail — re-based only when stale (or absent), so the ~5 s
+        //    guard refresh stays a single daemon write.
+        let stale = Date().timeIntervalSince(lastTailRefresh[appID] ?? .distantPast) > Self.tailRefreshInterval
+        if tail.isEmpty || stale {
+            tail = await scheduleChainTail(appID: appID, guardDelay: seconds, label: label)
+            lastTailRefresh[appID] = Date()
+            rearms[appID] = [guardID] + tail
+            saveState()
+            scheduleVolleyTail(appID: appID, guardDelay: seconds)
+        }
+
+        // 3. Only now retire replaced registrations — and leave any that are
+        //    currently ALERTING alone (cancelling an alerting alarm silences
+        //    it; a live ring belongs to the engine's takeover / the stop
+        //    intent, never to this cleanup).
+        let keep = Set([guardID] + tail)
+        let toRetire = old.filter { !keep.contains($0) }
+        guard !toRetire.isEmpty else { return }
+        let alerting = Set(((await Self.daemonAlarms()) ?? [])
+            .filter { $0.state == .alerting }.map(\.id))
+        for kitID in toRetire where !alerting.contains(kitID) {
+            try? manager.cancel(id: kitID)
+        }
+    }
+
+    /// Schedule the chain tail: `chainSize` fresh one-shots at `guardDelay +
+    /// chainSpacing`, `+ 2×chainSpacing`, … Each carries the same stop intent
+    /// as the guard, so sliding "Do workout" on ANY member opens the
+    /// challenge (and re-bases the whole chain via `rearmAfterStop`). Plain,
+    /// non-retried schedule calls — the guard is the verified critical
+    /// member — with one read-back to log how many landed.
+    private func scheduleChainTail(appID: UUID, guardDelay: TimeInterval, label: String) async -> [UUID] {
+        let base = Date().addingTimeInterval(guardDelay)
+        var ids: [UUID] = []
+        for i in 1...Self.chainSize {
+            let kitID = UUID()
+            let config = configuration(
+                stopID: appID,
+                schedule: .fixed(base.addingTimeInterval(Double(i) * Self.chainSpacing)))
+            do {
+                _ = try await manager.schedule(id: kitID, configuration: config)
+                ids.append(kitID)
+            } catch {
+                AlarmDiagnostics.log("⚠️ chain member \(i)/\(Self.chainSize) FAILED for \(label) — \(error)")
+            }
+        }
+        if let daemonIDs = (await Self.daemonAlarms()).map({ Set($0.map(\.id)) }) {
+            let landed = ids.filter { daemonIDs.contains($0) }.count
+            AlarmDiagnostics.log("Chain tail for \(appID.uuidString.prefix(8)): \(landed)/\(Self.chainSize) verified in daemon")
+        } else if !ids.isEmpty {
+            AlarmDiagnostics.log("Chain tail for \(appID.uuidString.prefix(8)): \(ids.count)/\(Self.chainSize) scheduled (verification read failed — trusting schedule())")
+        }
+        return ids
+    }
+
+    // MARK: - Notification volley (unlocked-screen sound)
+
+    /// Time-sensitive local notifications DO play their sound on an unlocked
+    /// phone — the one state where AlarmKit is vibration-only — so the chain
+    /// is paired with a notification VOLLEY:
+    ///
+    ///   • BURST — `burstCount` one-shots every `burstSpacing` (11 s: a
+    ///     banner naturally shows for ~5–6 s before sliding away on its own,
+    ///     so each banner fully expires, with a beat of quiet, before the
+    ///     next lands — a steady relay, never an overlapping pile).
+    ///     Re-scheduled every `burstRefreshInterval` while the process is
+    ///     alive (same identifiers replace in place), so it only ever fires
+    ///     once the process is DEAD — a dead-man's switch.
+    ///     Swiping a banner away is undetectable to the app, so the relay
+    ///     simply continues on schedule: dismissal buys seconds, not
+    ///     silence.
+    ///   • TAIL — `tailCount` one-shots at `tailSpacing` (25 s) after the
+    ///     burst, phase-offset so the 25 s grid never lands on the exact
+    ///     same instant as a 30 s chain member. Re-based with the chain
+    ///     tail.
+    ///
+    /// Budget: 24 + 36 = 60 pending, inside iOS's 64-per-app cap alongside
+    /// the two reminder notifications. (If two alarms are owed at once the
+    /// system keeps the 64 soonest — the right ones.) Completing the pushups
+    /// cancels the whole volley via `cancelRearm`.
+    private static let burstCount = 24
+    private static let burstSpacing: TimeInterval = 11
+    private static let tailCount = 36
+    private static let tailSpacing: TimeInterval = 25
+
+    private func volleyIDs(for appID: UUID) -> [String] {
+        (0..<Self.burstCount).map { "rering-\(appID.uuidString)-b\($0)" }
+            + (0..<Self.tailCount).map { "rering-\(appID.uuidString)-t\($0)" }
+    }
+
+    private func volleyContent() -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title = L("Alarm still on 💪")
+        content.body = L("Your pushups aren't done. Get back in there.")
+        // Bundled tone (< 30 s, so usable as a notification sound). Loud on
+        // an unlocked phone, which is the whole point.
+        content.sound = UNNotificationSound(named: UNNotificationSoundName("alarm_loop.wav"))
+        content.interruptionLevel = .timeSensitive
+        return content
+    }
+
+    /// Burst half — re-based every `burstRefreshInterval`. Offsets +14, +25,
+    /// +36 … (11 s steps from +14: residues 14, 25, 6, 17, 28, 9, 20, 1, 12,
+    /// 23, 4, 15, 26, 7, 18, 29, 10, 21, 2, 13, 24, 5, 16, 27 mod 30) never
+    /// land on the 30 s chain grid within the 24 scheduled, so no
+    /// same-instant collision with a chain alarm. The +14 (one burst
+    /// spacing later than the guard + 3 s it used to be) is what buys the
+    /// re-base its stall tolerance.
+    private func scheduleVolleyBurst(appID: UUID, firstAt seconds: TimeInterval) async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .authorized else {
+            AlarmDiagnostics.log("⚠️ notifications not authorized — unlocked-screen re-rings will be vibration-only (AlarmKit limitation)")
+            return
+        }
+        let content = volleyContent()
+        for i in 0..<Self.burstCount {
+            let t = max(seconds + 3 + Self.burstSpacing + Double(i) * Self.burstSpacing, 1)
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: t, repeats: false)
+            // Async context: `add` resolves to the async throwing overload;
+            // a failed post is best-effort and fine to ignore.
+            try? await center.add(UNNotificationRequest(
+                identifier: "rering-\(appID.uuidString)-b\(i)", content: content, trigger: trigger))
+        }
+    }
+
+    /// Tail half — 25 s spacing after the burst ends at +267. The first is
+    /// at +274: 274 mod 30 = 4, not a multiple of 5, and the 25 s steps only
+    /// ever add multiples of 5 (mod 30), so no tail banner ever fires at the
+    /// same instant as a 30 s-grid chain alarm. Stretches coverage to ~19
+    /// minutes. Re-based with the chain tail.
+    private func scheduleVolleyTail(appID: UUID, guardDelay seconds: TimeInterval) {
+        let center = UNUserNotificationCenter.current()
+        let content = volleyContent()
+        let first = seconds + 274   // residue 4 (mod 30), never on the chain grid
+        for i in 0..<Self.tailCount {
+            let t = max(first + Double(i) * Self.tailSpacing, 1)
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: t, repeats: false)
+            center.add(UNNotificationRequest(
+                identifier: "rering-\(appID.uuidString)-t\(i)", content: content, trigger: trigger))
+        }
+    }
+
+    private func cancelVolley(appID: UUID) {
+        let ids = volleyIDs(for: appID)
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    /// Cancel THIS alarm's pending re-arm/guard chain, if any. The
+    /// engine calls this the moment the alarm's challenge is engaged or
+    /// resolved: once the app's own unstoppable ringer (or a completed set of
+    /// pushups) owns the situation, a scheduled re-ring would only fire
+    /// spuriously later.
+    ///
+    /// Strictly scoped to the given alarm — another alarm's pending re-arm
+    /// (its pushups are still owed) is never touched by resolving this one.
+    func cancelRearm(for appID: UUID) {
+        loadState()   // pick up re-arms registered by an intent's background launch
+        lastTailRefresh.removeValue(forKey: appID)
+        lastBurstRefresh.removeValue(forKey: appID)
+        cancelVolley(appID: appID)
+        guard let chain = rearms.removeValue(forKey: appID), !chain.isEmpty else { return }
+        AlarmDiagnostics.log("Cancelled re-arm/guard chain (\(chain.count) registrations) for alarm \(appID.uuidString.prefix(8))")
+        for kitID in chain {
+            try? manager.cancel(id: kitID)
+        }
+        saveState()
+    }
+
+    // MARK: - Diagnostics
+
+    /// Human-readable, READ-ONLY dump of what the daemon and the app's maps
+    /// hold right now — the ground truth behind "will my alarm ring?". Shown
+    /// in Settings → Alarm Diagnostics.
+    func debugSnapshot(alarms: [Alarm]) async -> [String] {
+        loadState()
+        var lines: [String] = []
+        lines.append("Authorization: \(manager.authorizationState)")
+
+        // Off-main daemon read — see `daemonAlarms()`.
+        guard let daemonAlarms = await Self.daemonAlarms() else {
+            lines.append("⚠️ Could not read the daemon's alarm list")
+            return lines
+        }
+        let daemonIDs = Set(daemonAlarms.map(\.id))
+
+        for alarm in alarms {
+            guard alarm.isEnabled else {
+                lines.append("○ \(alarm.displayTime) (\(alarm.repeatSummary)) — disabled")
+                continue
+            }
+            if let reg = registrations[alarm.id], daemonIDs.contains(reg.kitID) {
+                lines.append("✅ \(alarm.displayTime) (\(alarm.repeatSummary)) — live in daemon [\(reg.kitID.uuidString.prefix(8))]")
+            } else {
+                lines.append("❌ \(alarm.displayTime) (\(alarm.repeatSummary)) — enabled but NOT registered — WILL NOT RING")
+            }
+        }
+
+        // Anything else the daemon holds for this app: re-arms/guards, or
+        // unrecognized leftovers.
+        let registeredIDs = Set(registrations.values.map(\.kitID))
+        for d in daemonAlarms where !registeredIDs.contains(d.id) {
+            let role = rearms.values.contains(where: { $0.contains(d.id) }) ? "re-arm / guard chain" : "unrecognized (orphan?)"
+            lines.append("• extra daemon registration [\(d.id.uuidString.prefix(8))] — \(role), state: \(d.state)")
+        }
+        return lines
+    }
+
+    // MARK: - Helpers
+
+    private static func localeWeekday(_ day: Weekday) -> Locale.Weekday {
+        switch day {
+        case .sunday:    return .sunday
+        case .monday:    return .monday
+        case .tuesday:   return .tuesday
+        case .wednesday: return .wednesday
+        case .thursday:  return .thursday
+        case .friday:    return .friday
+        case .saturday:  return .saturday
+        }
+    }
+}
+
+// MARK: - Stop-button intent
+
+/// Runs when the user uses the alert's stop control (labeled "Do workout" —
+/// on the lock screen that's the slide gesture). `.foreground(.immediate)`
+/// brings the app to the front and straight INTO the pushup challenge: the
+/// slide is "slide to do your workout", not an exit.
+///
+/// Defense in depth, in order:
+///   1. A daemon re-arm is scheduled FIRST — if the foreground hop is
+///      abandoned (e.g. Face ID prompt ignored, phone put back down), the
+///      system still rings again ~a minute later.
+///   2. The pending-challenge key is recorded — the engine reads it on
+///      activation and rings the challenge immediately (same handoff as the
+///      original "Do pushups" intent), then cancels the re-arm.
+@available(iOS 26.0, *)
+struct RearmOnStopIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Do Workout"
+    static var isDiscoverable: Bool { false }   // keep out of Shortcuts/Spotlight
+
+    /// Bring the app to the foreground immediately when invoked.
+    static var supportedModes: IntentModes { .foreground(.immediate) }
+
+    @Parameter(title: "Alarm ID")
+    var alarmID: String
+
+    init() {}
+    init(alarmID: String) { self.alarmID = alarmID }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        AlarmDiagnostics.log("Lock-screen 'Do workout' slide used for alarm \(alarmID.prefix(8)) — re-arming + opening challenge")
+        if let id = UUID(uuidString: alarmID) {
+            await AlarmKitScheduler.shared.rearmAfterStop(alarmID: id)
+            UserDefaults.standard.set(alarmID, forKey: AlarmKitScheduler.pendingChallengeKey)
+        }
+        return .result()
+    }
+}
+#endif

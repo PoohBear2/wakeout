@@ -1,43 +1,40 @@
-# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+.build/
+.swiftpm/
 
-# dependencies
-node_modules/
-
-# Expo
-.expo/
-dist/
-web-build/
-expo-env.d.ts
-
-# Native
-.kotlin/
-*.orig.*
-*.jks
+# Signing / secrets — never commit these
 *.p8
 *.p12
 *.key
+*.pem
 *.mobileprovision
+*.cer
+.env
+.env.*
 
-# Metro
-.metro-health-check*
-
-# debug
-npm-debug.*
-yarn-debug.*
-yarn-error.*
+# Archives / snapshots
+*.zip
 
 # macOS
 .DS_Store
-*.pem
+._*
 
-# local env files
-.env*.local
+# Editors / tooling
+.vscode/
+.claude/
+.idea/
 
-# typescript
-*.tsbuildinfo
-
-example
-
-# generated native folders
-/ios
-/android
+# The marketing site is its own git repo (site/.git) — keep it out of this one
+# until it is turned into a submodule.
+site/

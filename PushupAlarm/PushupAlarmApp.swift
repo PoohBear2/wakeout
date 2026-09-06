@@ -1,0 +1,54 @@
+import SwiftUI
+
+/// App entry point.
+///
+/// Owns the app-wide objects as `@StateObject` so they live for the whole app
+/// lifetime and are injected into the view tree via the environment:
+///   • `AlarmStore`    — the list of alarms + persistence.
+///   • `StatsStore`    — recorded fires/completions for the Stats screen (M5).
+///   • `StoreManager`  — in-app purchases / the Pro entitlement (M6).
+///   • `AlarmEngine`   — scheduling / ringing / the "unsatisfied alarm" flag.
+///
+/// Scene-phase changes are forwarded to the engine: on activation it picks up
+/// any alerting system alarm and enforces missed fires; on backgrounding it
+/// just stops its foreground poll. Alarm DELIVERY is entirely the system's
+/// job (AlarmKit) and needs nothing from the app lifecycle.
+@main
+struct PushupAlarmApp: App {
+    @StateObject private var store = AlarmStore()
+    @StateObject private var stats = StatsStore()
+    @StateObject private var storeManager = StoreManager.shared
+    @StateObject private var engine = AlarmEngine.shared
+    @StateObject private var l10n = L10n.shared
+    @AppStorage(AppSettings.appTheme) private var appTheme = "system"
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .id(l10n.language)   // rebuild the whole tree on language change
+                .environmentObject(store)
+                .environmentObject(stats)
+                .environmentObject(storeManager)
+                .environmentObject(engine)
+                .environmentObject(l10n)
+                // Every date/time/number formatter in the tree follows the
+                // in-app language (charts, pickers, relative dates), not the
+                // device language — otherwise one screen mixes both.
+                .environment(\.locale, l10n.language.locale)
+                .preferredColorScheme(appTheme == "dark" ? .dark
+                                      : appTheme == "light" ? .light : nil)
+                .task { await storeManager.start() }
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .background: engine.appMovedToBackground()
+                    case .active:
+                        engine.appBecameActive()
+                        // Pick up renewals / refunds / purchases made elsewhere.
+                        Task { await storeManager.refreshEntitlements() }
+                    default:          break
+                    }
+                }
+        }
+    }
+}

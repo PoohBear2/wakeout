@@ -1,0 +1,62 @@
+{
+  "identifier" : "62C41843-F424-40B6-A392-9F7929452A9F",
+  "nonRenewingSubscriptions" : [],
+  "products" : [
+    {
+      "displayPrice" : "9.99",
+      "familyShareable" : false,
+      "internalID" : "3DF05896-3FFF-4D1F-BA1E-6249115B3A3F",
+      "localizations" : [
+        {
+          "description" : "Unlock everything in Pushup Alarm, forever.",
+          "displayName" : "Pushup Alarm Pro — Lifetime",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.jerryzhou.PushupAlarm.pro.lifetime",
+      "referenceName" : "Pro Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_US",
+    "_storefront" : "USA",
+    "_storeKitErrors" : []
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "505CA68F-B50A-4429-8EEB-875BC3C5993D",
+      "localizations" : [],
+      "name" : "Pro",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "4.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "2F410009-5467-4BF8-A8D7-6128976F430A",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Everything in Pushup Alarm Pro, billed yearly.",
+              "displayName" : "Pushup Alarm Pro — Yearly",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "com.jerryzhou.PushupAlarm.pro.yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Pro Yearly",
+          "subscriptionGroupID" : "505CA68F-B50A-4429-8EEB-875BC3C5993D",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : []
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

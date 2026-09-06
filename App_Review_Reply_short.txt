@@ -1,0 +1,19 @@
+Hello App Review team, thank you for the detailed request. Here is the requested information about Wakeout.
+
+1. Screen recording: Attached, captured on a physical iPhone 16 Pro Max running iOS 26.4.2. It begins at app launch and shows the typical user flow: onboarding, the camera and alarm permission prompts, creating an alarm, the alarm ringing, dismissing it by completing the pushup challenge (camera-based rep counting), and the full in-app purchase flow (opening the paywall, viewing both plans with title, duration, and price, and completing a purchase). The app has no account registration or login, and no user-generated content.
+
+2. Devices tested: Physical iPhone 16 Pro Max on iOS 26.4.2 (also used for the recording), plus additional iPhone models in the iOS Simulator during development.
+
+3. Description and audience: Wakeout is an alarm clock that helps people actually get out of bed — to dismiss the alarm, the user does a short set of pushups, counted automatically by the camera with on-device motion detection. It solves habitual snoozing by pairing the alarm with a small physical task, and tracks streaks and pushup stats. Target audience: adults (~18–45) who oversleep or want a morning exercise habit.
+
+4. Setup and access: No login, account, or sample files are required; all features are available immediately. To test: launch the app, complete onboarding and grant the camera and alarm permissions, create an alarm 1–2 minutes ahead, lock the phone, and when it rings, prop the phone so the camera sees you head-on and fit your body into the on-screen silhouette — the app counts reps and dismisses the alarm at the target. For convenience: an emergency exit button appears on the challenge screen after 60 seconds, so the alarm can always be dismissed.
+
+5. External services: Core functionality runs entirely on-device using Apple frameworks: AlarmKit (scheduling), the camera with on-device analysis for pushup detection (no video is recorded, stored, or transmitted), StoreKit 2 (Apple In-App Purchase is the only payment processor), and Apple's on-device Foundation Models (Apple Intelligence) for short motivational affirmations, with a curated built-in fallback. No third-party analytics, ads, data providers, or authentication services. The only network call is the optional "Contact Us" form in Settings, which delivers the user's support message to the developer via a private web endpoint.
+
+6. Regional differences: None — the app functions identically in all regions. The UI is localized into English, Spanish, French, German, Portuguese, Simplified Chinese, and Japanese (switchable in-app).
+
+7. Regulated industry / protected material: Not applicable. All alarm sounds are original creations by the developer; all artwork and text are original.
+
+8. In-App Purchases: Both unlock the same "Pro" entitlement, removing the free tier's limits (free: one alarm, the Classic sound, summary stats). Pro Lifetime (com.jerryzhou.PushupAlarm.pro.lifetime): non-consumable, one-time $9.99 USD — unlimited alarms, full sound library, full stats, permanently. Pro Yearly (com.jerryzhou.PushupAlarm.pro.yearly): auto-renewable subscription, 1-year duration, $4.99 USD/year, subscription group "Pro" — same features while active. No introductory offer or free trial. To reach the purchase locations: from the main alarm list, tap "+" to add a second alarm, or open an alarm's sound picker and tap any locked sound — each presents the paywall, showing both plans with title, duration, and price, a Restore Purchases button, and links to the Terms of Use (Apple standard EULA) and privacy policy (https://poohbear2.github.io/pushup-alarm/privacy-policy.html).
+
+Please let us know if any further information would help. Thank you!

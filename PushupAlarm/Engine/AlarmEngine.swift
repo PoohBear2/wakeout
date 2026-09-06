@@ -1,0 +1,813 @@
+import Foundation
+import AudioToolbox
+import Combine
+import UIKit
+import UserNotifications
+
+/// Central coordinator between the alarm list, the AlarmKit system scheduler,
+/// and the "ringing" state that drives the full-screen pushup challenge.
+///
+/// ## Architecture: ONE alarm system, owned by the OS
+///
+/// **AlarmKit (iOS 26+) is the app's one and only alarm delivery mechanism.**
+/// Every enabled alarm has exactly one registration with the system daemon
+/// (see `AlarmKitScheduler`), so ringing is fully independent of the app's
+/// process: open, backgrounded, force-quit / swiped away, locked, silent
+/// switch, Focus — the system rings regardless. There is no in-app timer
+/// pretending to be an alarm, and no background keep-alive audio hack.
+///
+/// The app's own audio (`RingtonePlayer`) exists for ONE reason: the moment
+/// our code is actually running while an alarm is due, we take over — silence
+/// the system alert, put up the challenge cover, and loop our own loud tone
+/// that has no stop button. Takeover happens through three paths, all
+/// idempotent, first one wins:
+///
+///   1. **The AlarmKit observer** — fires the instant a registration starts
+///      alerting while the app is alive (this is also how an alarm "rings in
+///      the foreground" at the exact second). Takeover only happens while the
+///      app is actually frontmost: if the process is merely woken/resident in
+///      the BACKGROUND (e.g. the phone was locked straight from the app), the
+///      system alert is left ringing — iOS refuses to activate a playback
+///      audio session from the background, so stopping the system alert there
+///      would silence the alarm entirely.
+///   2. **Cold-launch pickup** — opening the app while an alert rings is
+///      caught by `currentlyAlertingID()` on activation. The alert carries
+///      ONLY the system-required stop control, relabeled "Do workout" (see
+///      `AlarmKitScheduler.configuration`); there is no snooze button. Using
+///      it runs `RearmOnStopIntent`, which re-arms a one-shot ~1 minute out
+///      as a safety net and then foregrounds the app STRAIGHT into the
+///      challenge (via the pending-challenge key read below). The engine
+///      cancels the re-arm the moment a challenge engages or resolves.
+///   3. **Missed-fire enforcement** — every reschedule records each enabled
+///      alarm's next fire time. If a fire time passes without the challenge
+///      ever being engaged (app dead + user tapped Stop on the system alert),
+///      the challenge rings the moment the app is next opened. Stop defers
+///      the pushups; it never cancels them.
+///
+/// ## The contract: the alarm is ON until the pushups are done
+///
+///   • While the challenge is up the ring never stops: a 2-second watchdog
+///     re-asserts the looping tone if anything (camera start, audio
+///     interruption) silences it, and the cover has no close control.
+///   • `unsatisfiedAlarmID` (persisted) — set when a challenge is engaged,
+///     cleared only by finishing it. Killing the app mid-challenge means the
+///     challenge re-rings on next launch — AND the system re-rings on its
+///     own within seconds, because a daemon-owned GUARD registration is kept
+///     ~15 s ahead for the whole time a challenge is up (the takeover stops
+///     the system alert, so without the guard a force-quit would leave the
+///     daemon with nothing to fire for this occurrence). Swiping the app
+///     away also triggers a best-effort `applicationWillTerminate` hook that
+///     pulls the guard in to ~3 s, so the system alarm is back almost
+///     immediately.
+@MainActor
+final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+    static let shared = AlarmEngine()
+
+    /// The alarm currently ringing (drives the full-screen challenge cover).
+    @Published var ringingAlarm: Alarm?
+
+    /// Set when the pushups are completed — RingingView swaps to the celebration
+    /// screen while this is non-nil, then `finishCelebration()` closes the cover.
+    @Published var completion: CelebrationInfo?
+
+    /// The alarm the user must beat with pushups, if any. Persisted.
+    @Published private(set) var unsatisfiedAlarmID: UUID?
+
+    weak var store: AlarmStore?
+    weak var stats: StatsStore?
+
+    private let defaults = UserDefaults.standard
+    private let unsatisfiedKey = "unsatisfiedAlarmID.v1"
+    private let expectedFiresKey = "expectedFires.v1"
+    private var configured = false
+
+    /// Evening hour (24h) for the streak-protection nudge.
+    private let streakNudgeHour = 20
+    private let streakNudgeID = "streak-nudge"
+    private let bedtimeID = "bedtime-reminder"
+
+    /// Standalone reminders that behave as normal notifications. Static so the
+    /// nonisolated delegate can read it.
+    static let reminderIDs: Set<String> = ["streak-nudge", "bedtime-reminder"]
+
+    /// True on iOS 26+ once AlarmKit is authorized and observing.
+    private(set) var alarmKitActive = false
+
+    /// `UserDefaults.standard` key the "Do workout" App Intent writes when the
+    /// user uses the system alarm alert, so we know which alarm to challenge on
+    /// activation (shared with `AlarmKitScheduler` via `AppSettings`).
+    private let pendingChallengeKey = AppSettings.pendingChallengeKey
+
+    /// Re-asserts the looping ringtone (and a vibration pulse) every 2s for
+    /// the whole time a challenge is up, even while the app is backgrounded
+    /// mid-ring. This is the ONE ring watchdog — the cover view has none.
+    private var ringWatchdog: Timer?
+
+    /// Foreground poll of AlarmKit's alerting state — a cheap, read-only
+    /// safety net under the observer stream (the primary signal) while the
+    /// app is frontmost. Every 5 s is plenty for a backstop.
+    private var alertPoll: Timer?
+
+    /// True while an async daemon alerting-check is in flight, so the poll
+    /// can't stack checks up behind one slow daemon read.
+    private var alertCheckInFlight = false
+
+    private override init() {
+        super.init()
+        if let raw = defaults.string(forKey: unsatisfiedKey) {
+            unsatisfiedAlarmID = UUID(uuidString: raw)
+        }
+    }
+
+    // MARK: - Configuration
+
+    func configure(store: AlarmStore, stats: StatsStore) async {
+        self.store = store
+        self.stats = stats
+        AppSettings.registerDefaults(defaults)
+        AppLanguage.syncAppGroupIfNeeded()   // widget language, pre-App-Group installs
+        UNUserNotificationCenter.current().delegate = self
+
+        if !configured {
+            store.onAlarmsChanged = { [weak self] alarms in
+                self?.rescheduleAll(alarms)
+            }
+            // Swiping the app away while pushups are owed: iOS grants a few
+            // seconds of `applicationWillTerminate` grace to a process that
+            // is still running (mid-challenge it always is — the ring keeps
+            // it alive in the background). Use them to pull the daemon's
+            // guard in close, so the system alarm fires again almost the
+            // moment the app is gone.
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.willTerminateNotification,
+                object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    AlarmEngine.shared.armTerminationGuard()
+                }
+            }
+            configured = true
+        }
+
+        // Post-onboarding: bring up AlarmKit. Notification permission is NOT
+        // requested here — notifications are optional (streak/bedtime
+        // reminders only; alarm delivery does not depend on them) and are
+        // asked for once in onboarding and again in context if the user
+        // enables a reminder in Settings.
+        if defaults.bool(forKey: AppSettings.onboarded) {
+            await setupAlarmKitIfAvailable()
+        }
+
+        // Enforce the contract BEFORE rescheduling (which refreshes the
+        // missed-fire records): first any challenge that was engaged but never
+        // finished, then any fire that passed without ever being engaged.
+        if let id = unsatisfiedAlarmID {
+            if let alarm = store.alarms.first(where: { $0.id == id }) {
+                beginRinging(for: alarm)
+            } else {
+                clearUnsatisfied()
+            }
+        }
+        checkAlarmKitAlerting()
+        enforceMissedFires()
+
+        rescheduleAll(store.alarms)
+    }
+
+    /// Called right after onboarding finishes (and by the permissions gate) —
+    /// bring up AlarmKit and push the current alarms into it.
+    func refreshPermission() async {
+        await setupAlarmKitIfAvailable()
+        if let store { rescheduleAll(store.alarms) }
+    }
+
+    // MARK: - Scheduling
+
+    /// Runs on EVERY alarm change (add / edit / delete / toggle), at launch,
+    /// and after every resolved challenge. Order matters: the daemon sync is
+    /// first so an edited alarm is re-registered immediately.
+    func rescheduleAll(_ alarms: [Alarm]) {
+        // Mirror the store into the system daemon (diff-based — untouched
+        // alarms are left alone; see AlarmKitScheduler).
+        alarmKitSync(alarms)
+
+        // Contract bookkeeping: when is each enabled alarm SUPPOSED to fire?
+        recordExpectedFires(alarms)
+
+        // Notifications carry no alarms. The two reminders are replaced in
+        // place (each is removed by id and re-added inside applyReminders);
+        // the rering-* volley notifications are owned by AlarmKitScheduler
+        // and must NOT be swept here.
+        applyReminders()
+
+        // Mirror the next fire + streak into the shared App Group so the
+        // lock-screen / home-screen widget stays current. Safe no-op until
+        // the App Group capability is added (see WIDGET_SETUP.md).
+        WidgetBridge.save(alarms: alarms,
+                          streak: stats?.currentStreak ?? 0,
+                          totalPushups: stats?.totalPushups ?? 0)
+    }
+
+    // MARK: - Missed-fire enforcement ("until the pushups are done")
+
+    /// Persist each enabled alarm's next fire time. Refreshed on every
+    /// reschedule — i.e. on launch, on any alarm change, and after every
+    /// completed or grace-exited challenge. A record that is still in the past
+    /// when the app comes to the front means that fire was never answered.
+    ///
+    /// A PAST-DUE record is never overwritten here: an unanswered fire of
+    /// alarm B must survive alarm A being edited, completed, or toggled
+    /// (all of which run a full reschedule). Only engaging or resolving B's
+    /// own challenge moves B's record forward — see `refreshExpectedFire`.
+    private func recordExpectedFires(_ alarms: [Alarm]) {
+        let existing = (defaults.dictionary(forKey: expectedFiresKey) as? [String: TimeInterval]) ?? [:]
+        let now = Date().timeIntervalSince1970
+        var dict: [String: TimeInterval] = [:]
+        for alarm in alarms where alarm.isEnabled {
+            let key = alarm.id.uuidString
+            if let due = existing[key], due <= now {
+                dict[key] = due          // still owed — keep it
+            } else if let date = alarm.nextFireDate() {
+                dict[key] = date.timeIntervalSince1970
+            }
+        }
+        defaults.set(dict, forKey: expectedFiresKey)
+    }
+
+    /// If an alarm's fire time passed and the pushups were never done (any
+    /// engagement would have refreshed the records via a reschedule), ring the
+    /// challenge NOW. Tapping Stop on the system alert only silences that
+    /// sound — the pushups are still owed the moment the app is opened.
+    private func enforceMissedFires() {
+        guard ringingAlarm == nil else { return }
+        guard let dict = defaults.dictionary(forKey: expectedFiresKey) as? [String: TimeInterval]
+        else { return }
+
+        let now = Date().timeIntervalSince1970
+        // If several fires were missed, enforce the most recent one.
+        guard let missed = dict.filter({ $0.value <= now }).max(by: { $0.value < $1.value }),
+              let id = UUID(uuidString: missed.key),
+              let alarm = store?.alarms.first(where: { $0.id == id }),
+              alarm.isEnabled
+        else { return }
+
+        AlarmDiagnostics.log("⚠️ MISSED FIRE enforced: \(alarm.displayTime) was due \(Date(timeIntervalSince1970: missed.value)) but was never engaged — ringing challenge now")
+        beginRinging(for: alarm)
+    }
+
+    // MARK: - Reminders: streak nudge (M7) + bedtime (M8)
+
+    /// Re-schedule both reminders from the current settings. Called at launch,
+    /// after any reschedule, and when Settings change.
+    func applySettings() { applyReminders() }
+
+    private func applyReminders() {
+        scheduleStreakNudge()
+        scheduleBedtime()
+        // Top up the AI affirmation pool for future notifications.
+        AffirmationProvider.shared.replenish()
+    }
+
+    /// The moment an alarm starts ringing, drop one encouraging
+    /// notification (lock screen / notification list) so the first thing
+    /// the user reads is a push toward their pushups. The line comes from
+    /// the on-device model when it's available — asked LIVE, with a short
+    /// deadline so the notification never waits on it — and otherwise from
+    /// the AI-pooled / curated affirmations. Requires notification
+    /// permission; silently does nothing without it (the alarm itself is
+    /// unaffected). No sound — the alarm is already ringing.
+    private func postEncouragement(for alarm: Alarm) {
+        let center = UNUserNotificationCenter.current()
+        Task { @MainActor in
+            let settings = await center.notificationSettings()
+            guard settings.authorizationStatus == .authorized
+                || settings.authorizationStatus == .provisional else { return }
+
+            // Ask the on-device model for a fresh line, but give it a hard
+            // 3-second budget — an alarm-time notification must land NOW.
+            var line: String?
+            if Intelligence.isAvailable {
+                line = await withTaskGroup(of: String?.self) { group in
+                    group.addTask {
+                        (await Intelligence.affirmations(count: 1)).first
+                    }
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        return nil
+                    }
+                    let first = await group.next() ?? nil
+                    group.cancelAll()
+                    return first
+                }
+            }
+
+            let content = UNMutableNotificationContent()
+            content.title = L("You’ve got this 💪")
+            content.body = line ?? AffirmationProvider.shared.next()
+            content.interruptionLevel = .timeSensitive
+            // In an async context `add` resolves to the async throwing
+            // overload — a failed post is fine to ignore (best-effort).
+            try? await center.add(UNNotificationRequest(
+                identifier: "encouragement.\(alarm.id.uuidString)",
+                content: content, trigger: nil))
+            AlarmDiagnostics.log("💬 Encouragement posted (\(line != nil ? "live AI" : "pooled"))")
+        }
+    }
+
+    private func scheduleStreakNudge() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [streakNudgeID])
+        guard defaults.bool(forKey: AppSettings.streakNudgeEnabled) else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = L("Keep your streak alive 🔥")
+        content.body = AffirmationProvider.shared.next()
+        content.interruptionLevel = .active
+
+        var comps = DateComponents()
+        comps.hour = streakNudgeHour
+        comps.minute = 0
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+        center.add(UNNotificationRequest(identifier: streakNudgeID, content: content, trigger: trigger))
+    }
+
+    private func scheduleBedtime() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [bedtimeID])
+        guard defaults.bool(forKey: AppSettings.bedtimeEnabled) else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = L("Time to wind down 😴")
+        content.body = AffirmationProvider.shared.next()
+        content.interruptionLevel = .active
+
+        var comps = DateComponents()
+        comps.hour = defaults.integer(forKey: AppSettings.bedtimeHour)
+        comps.minute = defaults.integer(forKey: AppSettings.bedtimeMinute)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+        center.add(UNNotificationRequest(identifier: bedtimeID, content: content, trigger: trigger))
+    }
+
+    // MARK: - App lifecycle
+
+    func appMovedToBackground() {
+        stopAlertPoll()
+        AlarmDiagnostics.flush()
+        // Nothing else to do: the system owns alarm delivery. (If a challenge
+        // is up, the loud ring keeps playing — the `audio` background mode
+        // covers actively-audible playback — and the watchdog keeps it loud.)
+    }
+
+    func appBecameActive() {
+        // Takeover, in priority order: a live system alert (or one recorded by
+        // the "Do pushups" intent) first, then any fire that passed while we
+        // were dead with the pushups never done.
+        checkAlarmKitAlerting()
+        enforceMissedFires()
+
+        startAlertPoll()
+
+        // Keep a healthy pool of fresh AI affirmations ready for notifications.
+        AffirmationProvider.shared.replenish()
+
+        // Health check: refresh the authorization state (keeps the permission
+        // gate honest) and confirm the daemon still holds every enabled
+        // alarm's registration. The sync is diff-based, so even when it runs
+        // it only touches what's actually wrong.
+        if defaults.bool(forKey: AppSettings.onboarded) {
+            Task { @MainActor in
+                await self.setupAlarmKitIfAvailable()
+                // (Re)start the poll now that `alarmKitActive` is current —
+                // on the first activation it may not have been set yet when
+                // the synchronous startAlertPoll() above ran.
+                self.startAlertPoll()
+                if let store = self.store, !(await self.alarmKitVerify(store.alarms)) {
+                    AlarmDiagnostics.log("Activation health check: daemon registrations out of date — re-syncing")
+                    self.alarmKitSync(store.alarms)
+                }
+            }
+        }
+    }
+
+    private func startAlertPoll() {
+        stopAlertPoll()
+        guard alarmKitActive else { return }
+        let timer = Timer(timeInterval: 5, repeats: true) { _ in
+            Task { @MainActor in AlarmEngine.shared.checkAlarmKitAlerting() }
+        }
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        alertPoll = timer
+    }
+
+    private func stopAlertPoll() {
+        alertPoll?.invalidate()
+        alertPoll = nil
+    }
+
+    // MARK: - AlarmKit bridge (iOS 26+)
+
+    /// Request AlarmKit authorization and start observing alarm state. Sets
+    /// `alarmKitActive`. Safe to call more than once. Compiled out entirely on
+    /// SDKs without AlarmKit, so the project still builds on older Xcode.
+    private func setupAlarmKitIfAvailable() async {
+#if canImport(AlarmKit)
+        if #available(iOS 26.0, *) {
+            let authorized = await AlarmKitScheduler.shared.requestAuthorizationIfNeeded()
+            alarmKitActive = authorized
+            if authorized {
+                AlarmKitScheduler.shared.startObserving { [weak self] alarmID in
+                    self?.handleAlarmKitAlerting(alarmID)
+                }
+            }
+        }
+#endif
+    }
+
+    private func alarmKitSync(_ alarms: [Alarm]) {
+#if canImport(AlarmKit)
+        if alarmKitActive, #available(iOS 26.0, *) {
+            AlarmKitScheduler.shared.sync(alarms: alarms)
+        }
+#endif
+    }
+
+    private func alarmKitStop(_ id: UUID) {
+#if canImport(AlarmKit)
+        if alarmKitActive, #available(iOS 26.0, *) {
+            AlarmKitScheduler.shared.stop(alarmID: id)
+        }
+#endif
+    }
+
+    /// Cancel THIS alarm's pending "ring again after Stop" / guard
+    /// registration. Called the moment its challenge engages (the in-app
+    /// unstoppable ringer owns the situation now) and when it resolves
+    /// (pushups done / grace exit) — a leftover re-arm would otherwise fire
+    /// spuriously a minute later. Scoped to the one alarm: resolving this
+    /// alarm never cancels a re-ring another alarm is still owed.
+    private func alarmKitCancelRearm(_ id: UUID) {
+#if canImport(AlarmKit)
+        if alarmKitActive, #available(iOS 26.0, *) {
+            AlarmKitScheduler.shared.cancelRearm(for: id)
+        }
+#endif
+    }
+
+    /// Keep a system-owned GUARD registration ~15 s out for the whole time a
+    /// challenge is ringing. The takeover stops the system alert, which means
+    /// the ring is owned by THIS process — and a force-quit would silence it
+    /// with nothing left in the daemon for this occurrence. The guard closes
+    /// that hole: swipe the app away mid-challenge and the system still
+    /// fires within ~15 s. Refreshed by the ring watchdog every ~5 s so it
+    /// never actually fires while the app is alive (a spurious fire is
+    /// self-healing anyway — the alerting pickup silences it instantly while
+    /// the challenge is up); cancelled (via `alarmKitCancelRearm`) when the
+    /// pushups are done or grace-exited.
+    private func alarmKitArmGuard(_ id: UUID) {
+#if canImport(AlarmKit)
+        if alarmKitActive, #available(iOS 26.0, *) {
+            lastGuardRefresh = Date()
+            Task { @MainActor in
+                await AlarmKitScheduler.shared.armGuard(for: id)
+            }
+        }
+#endif
+    }
+
+    /// When the challenge guard was last (re)armed — drives the ~5 s refresh.
+    private var lastGuardRefresh = Date.distantPast
+
+    /// Best effort, on `applicationWillTerminate`: the app is being killed
+    /// (swiped away) while pushups are still owed — use the termination grace
+    /// period to pull the daemon's guard registration in to ~3 s, so the
+    /// system alarm is ringing again almost immediately after the kill. If
+    /// this doesn't finish in time, the standing ~15 s guard fires instead.
+    private func armTerminationGuard() {
+#if canImport(AlarmKit)
+        if alarmKitActive, #available(iOS 26.0, *) {
+            guard let id = ringingAlarm?.id ?? unsatisfiedAlarmID else { return }
+            AlarmDiagnostics.log("App terminating mid-challenge — pulling guard in to ~3 s for alarm \(id.uuidString.prefix(8))")
+            // `willTerminate` is the LAST code this process runs: the moment
+            // it returns, the process exits and any Tasks still queued are
+            // simply thrown away — a fire-and-forget `Task { … }` here would
+            // NEVER reach the daemon. So the async schedule call is driven to
+            // completion NOW: spin the main run loop (which drains the main
+            // queue, and with it MainActor tasks) until the guard has landed
+            // or the termination grace period is nearly up. If the deadline
+            // passes, that's still safe — the standing ~15 s guard is already
+            // in the daemon and fires instead; this pull-in only makes the
+            // re-ring near-immediate, it is never the only net.
+            let landedGate = DispatchGroup()
+            landedGate.enter()
+            Task { @MainActor in
+                await AlarmKitScheduler.shared.armGuard(for: id, after: 3)
+                landedGate.leave()
+            }
+            let deadline = Date().addingTimeInterval(2.5)
+            while landedGate.wait(timeout: .now()) != .success && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+            AlarmDiagnostics.log(landedGate.wait(timeout: .now()) == .success
+                ? "Termination guard landed — system alarm rings ~3 s after exit"
+                : "⚠️ Termination guard did not land in time — standing ~15 s guard covers the kill")
+        }
+#endif
+    }
+
+    /// READ-ONLY health check: true when the daemon holds the expected
+    /// registration for every enabled alarm (or AlarmKit is unavailable, in
+    /// which case there is nothing to verify).
+    private func alarmKitVerify(_ alarms: [Alarm]) async -> Bool {
+#if canImport(AlarmKit)
+        if alarmKitActive, #available(iOS 26.0, *) {
+            return await AlarmKitScheduler.shared.verify(alarms: alarms)
+        }
+#endif
+        return true
+    }
+
+    /// If an AlarmKit alarm is ringing right now (or the "Do pushups" intent
+    /// recorded one), take it over. Called on launch, on activation, and by
+    /// the foreground poll; cheap and idempotent.
+    private func checkAlarmKitAlerting() {
+#if canImport(AlarmKit)
+        if alarmKitActive, #available(iOS 26.0, *) {
+            if let raw = defaults.string(forKey: pendingChallengeKey),
+               let id = UUID(uuidString: raw) {
+                // Consume the key only if the takeover actually happened —
+                // when this runs during a background launch the challenge
+                // must survive for the real foreground activation.
+                if handleAlarmKitAlerting(id) {
+                    defaults.removeObject(forKey: pendingChallengeKey)
+                    AlarmDiagnostics.log("Picked up pending challenge (lock-screen slide) for alarm \(raw.prefix(8))")
+                }
+            } else if ringingAlarm == nil, !alertCheckInFlight {
+                // Daemon read OFF the main thread: a cold daemon connection
+                // can stall for seconds, and doing this read synchronously
+                // here is what used to freeze the whole UI at launch.
+                alertCheckInFlight = true
+                Task { @MainActor in
+                    defer { self.alertCheckInFlight = false }
+                    guard self.ringingAlarm == nil,
+                          let id = await AlarmKitScheduler.shared.currentlyAlertingID() else { return }
+                    AlarmDiagnostics.log("Found daemon alarm ALERTING on activation — taking over (alarm \(id.uuidString.prefix(8)))")
+                    self.handleAlarmKitAlerting(id)
+                }
+            }
+        }
+#endif
+    }
+
+    /// An AlarmKit alarm is alerting while our code is running. Take over —
+    /// silence the system alert and ring our own unstoppable challenge tone —
+    /// but ONLY while the app is actually frontmost (active or launching to
+    /// the front). If this process was merely woken or left resident in the
+    /// BACKGROUND (phone locked straight from the app, alarm fired later),
+    /// stopping the system alert would silence the alarm outright: iOS will
+    /// not let a backgrounded app activate its playback session, so our own
+    /// tone never starts and the lock screen goes quiet. In that case the
+    /// daemon's alert is left ringing — the "Do workout" slide (or unlocking
+    /// into the app) hands the ring to the challenge via the activation
+    /// pickup. Returns whether the takeover happened.
+    @discardableResult
+    private func handleAlarmKitAlerting(_ id: UUID) -> Bool {
+        guard UIApplication.shared.applicationState != .background else {
+            AlarmDiagnostics.log("Alarm \(id.uuidString.prefix(8)) alerting while app is BACKGROUNDED — leaving the system alert ringing (takeover deferred to activation)")
+            return false
+        }
+        alarmKitStop(id)
+        guard ringingAlarm == nil else { return true }
+        guard let alarm = store?.alarms.first(where: { $0.id == id }) else {
+            // The system alert was just silenced for an id we can't resolve —
+            // log it loudly, because to the user this looks like an alarm that
+            // "never went off". Missed-fire enforcement remains the backstop.
+            AlarmDiagnostics.log("⚠️ Alerting id \(id.uuidString.prefix(8)) has no matching alarm in the store — system alert stopped without a challenge")
+            return true
+        }
+        beginRinging(for: alarm)
+        return true
+    }
+
+    // MARK: - Ringing / completion
+
+    private func beginRinging(for alarm: Alarm) {
+        // De-dupe: the observer, the launch/activation pickup, and the
+        // foreground poll can all notice the same ring. First one wins.
+        if ringingAlarm?.id == alarm.id { return }
+
+        AlarmDiagnostics.log("🔔 RINGING \(alarm.displayTime) — challenge up, in-app tone started")
+        completion = nil
+
+        // If the system alert is also sounding for this alarm, silence it —
+        // our unstoppable ringer owns the audio now. Then immediately arm the
+        // guard: from this moment the ring lives in THIS process, so the
+        // daemon must hold a backup in case the process is killed.
+        //
+        // NOTE: a pending post-Stop re-arm is deliberately NOT cancelled here.
+        // `armGuard` REPLACES it schedule-first (the new guard is verified in
+        // the daemon before the old registration is cancelled — see
+        // AlarmKitScheduler.rearm). Cancelling it up front would open a
+        // kill window between the cancel and the guard landing in which the
+        // daemon holds NOTHING — swipe the app away in that instant and no
+        // alarm ever fires again for this occurrence. And if the guard failed
+        // to land at all, the old re-arm must still be there as the net.
+        alarmKitStop(alarm.id)
+        alarmKitArmGuard(alarm.id)
+
+        stats?.logFire(alarmID: alarm.id)
+        RingtonePlayer.shared.startRinging(fileName: AlarmSound.resolve(alarm.sound).fileName)
+        markUnsatisfied(alarm.id)
+        // This occurrence is now ENGAGED (the unsatisfied flag owns it from
+        // here), so its missed-fire record moves on to the next occurrence.
+        refreshExpectedFire(for: alarm)
+        ringingAlarm = alarm
+        startRingWatchdog(fileName: AlarmSound.resolve(alarm.sound).fileName)
+        postEncouragement(for: alarm)
+    }
+
+    /// Keep the ring loud for the ENTIRE challenge, even while backgrounded
+    /// mid-ring (audio interruptions, the camera starting, etc. can silence the
+    /// player; `startRinging` is a no-op while it's genuinely still playing).
+    /// Also pulses the vibration motor each tick while the challenge is up.
+    private func startRingWatchdog(fileName: String) {
+        stopRingWatchdog()
+        let timer = Timer(timeInterval: 2, repeats: true) { _ in
+            Task { @MainActor in
+                let engine = AlarmEngine.shared
+                guard let ringing = engine.ringingAlarm, engine.completion == nil else { return }
+                RingtonePlayer.shared.startRinging(fileName: fileName)
+                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+                // Keep the daemon's guard registration ~15 s ahead of "now"
+                // for as long as the challenge is up (see alarmKitArmGuard):
+                // refreshed every ~5 s, so at any instant the system holds a
+                // fire 10–15 s out, ready for a swipe-away.
+                if Date().timeIntervalSince(engine.lastGuardRefresh) > 5 {
+                    engine.alarmKitArmGuard(ringing.id)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        ringWatchdog = timer
+    }
+
+    private func stopRingWatchdog() {
+        ringWatchdog?.invalidate()
+        ringWatchdog = nil
+    }
+
+    /// The challenge produced a form report (M12) — on completion, or on an
+    /// emergency exit after enough reps. Stored for the alarm list's Form card.
+    func recordFormReport(_ report: FormReport) {
+        AlarmDiagnostics.log("📋 Form report: \(report.repCount) reps, score \(report.score.map { String($0) } ?? "–"), tip \(report.tip.rawValue)")
+        stats?.saveFormReport(report)
+    }
+
+    /// The user finished the pushups. Stops the alarm and hands off to the
+    /// celebration screen (the cover stays up until `finishCelebration()`).
+    func completeChallenge(for alarm: Alarm) {
+        AlarmDiagnostics.log("✅ Challenge COMPLETED for \(alarm.displayTime) (\(alarm.pushupCount) reps)")
+        stopRingWatchdog()
+        RingtonePlayer.shared.stopRinging()
+        alarmKitStop(alarm.id)        // end the alerting system alarm, if any.
+        alarmKitCancelRearm(alarm.id) // pushups done — no re-ring owed FOR THIS ALARM.
+        // NOTE: a repeating alarm's weekly registration is deliberately NOT
+        // cancelled — it already covers the next occurrence by itself. Other
+        // alarms' registrations and re-arms are never touched here.
+        stats?.logCompletion(reps: alarm.pushupCount)
+        clearUnsatisfied()
+        // Retire THIS alarm's missed-fire record NOW, not at celebration
+        // dismissal — if the app dies during the celebration, a stale record
+        // would re-ring an already-satisfied alarm on the next launch.
+        refreshExpectedFire(for: alarm)
+        // A one-off is switched off through the store, which already runs a
+        // full reschedule (daemon sync + reminders + widget) — don't apply
+        // the reminders a second time in that case.
+        if !disableIfOneOff(alarm) {
+            applyReminders()   // refresh streak-nudge copy with the new streak
+        }
+
+        completion = CelebrationInfo(
+            pushups: alarm.pushupCount,
+            streak: stats?.currentStreak ?? 0,
+            totalPushups: stats?.totalPushups ?? 0,
+            exercise: alarm.exercise,
+            completedAt: Date())
+        // ringingAlarm stays set so the cover remains and shows the celebration.
+    }
+
+    /// Dismiss the celebration and close the alarm cover. We clear only
+    /// `ringingAlarm` (which drives the cover); `completion` is reset on the next
+    /// `beginRinging`. Toggling `completion` here would briefly re-render the
+    /// challenge view — restarting the camera — while the cover is dismissing,
+    /// which could hang the UI.
+    func finishCelebration() {
+        ringingAlarm = nil
+        // Full re-sync: fresh missed-fire records, one-off alarms re-registered
+        // for their next occurrence if re-enabled.
+        if let store { rescheduleAll(store.alarms) }
+        // A DIFFERENT alarm's fire may have been owed while this one rang
+        // (its past-due record survives every reschedule) — ring it now
+        // rather than on the next activation.
+        enforceMissedFires()
+    }
+
+    /// Emergency exit for a genuinely stuck user. Turns the alarm off WITHOUT
+    /// logging a completion — so it counts as missed and breaks the streak.
+    func graceExit(for alarm: Alarm) {
+        AlarmDiagnostics.log("Grace exit used for \(alarm.displayTime) — no completion logged")
+        stopRingWatchdog()
+        RingtonePlayer.shared.stopRinging()
+        alarmKitStop(alarm.id)
+        alarmKitCancelRearm(alarm.id)
+        stats?.abandonOpenEvent()   // stays a missed fire; next ring starts fresh
+        clearUnsatisfied()
+        refreshExpectedFire(for: alarm)
+        disableIfOneOff(alarm)
+        completion = nil
+        ringingAlarm = nil
+        if let store { rescheduleAll(store.alarms) }
+    }
+
+    /// Scoped refresh of ONE alarm's missed-fire record: the occurrence that
+    /// just resolved is answered, so the record must point at the alarm's
+    /// NEXT occurrence (or disappear if the alarm is now disabled). Other
+    /// alarms' records are left exactly as they are — an unanswered fire of a
+    /// DIFFERENT alarm must survive this alarm being satisfied.
+    private func refreshExpectedFire(for alarm: Alarm) {
+        var dict = (defaults.dictionary(forKey: expectedFiresKey) as? [String: TimeInterval]) ?? [:]
+        let current = store?.alarms.first(where: { $0.id == alarm.id }) ?? alarm
+        if current.isEnabled, let date = current.nextFireDate() {
+            dict[alarm.id.uuidString] = date.timeIntervalSince1970
+        } else {
+            dict.removeValue(forKey: alarm.id.uuidString)
+        }
+        defaults.set(dict, forKey: expectedFiresKey)
+    }
+
+    /// Switch a one-off alarm off after it resolves. Returns true when the
+    /// store was updated (which itself triggers a full `rescheduleAll`).
+    @discardableResult
+    private func disableIfOneOff(_ alarm: Alarm) -> Bool {
+        guard alarm.repeatDays.isEmpty,
+              var stored = store?.alarms.first(where: { $0.id == alarm.id }),
+              stored.isEnabled else { return false }
+        stored.isEnabled = false
+        store?.update(stored)   // triggers rescheduleAll → daemon cleanup
+        return true
+    }
+
+    // MARK: - Diagnostics
+
+    /// Ground truth for the Settings → Alarm Diagnostics screen: what the
+    /// system daemon actually holds, plus the app's missed-fire records.
+    func diagnosticsSnapshot() async -> [String] {
+        var lines: [String] = []
+#if canImport(AlarmKit)
+        if #available(iOS 26.0, *) {
+            lines += await AlarmKitScheduler.shared.debugSnapshot(alarms: store?.alarms ?? [])
+        } else {
+            lines.append("⚠️ AlarmKit unavailable on this iOS version — nothing can ring")
+        }
+#else
+        lines.append("⚠️ Built without AlarmKit — nothing can ring")
+#endif
+        if let dict = defaults.dictionary(forKey: expectedFiresKey) as? [String: TimeInterval] {
+            let formatter = DateFormatter()
+            formatter.dateFormat = "EEE MMM d, h:mm a"
+            for (id, t) in dict.sorted(by: { $0.value < $1.value }) {
+                let label = store?.alarms.first(where: { $0.id.uuidString == id })?.displayTime
+                    ?? String(id.prefix(8))
+                lines.append("Next expected fire: \(label) → \(formatter.string(from: Date(timeIntervalSince1970: t)))")
+            }
+        }
+        return lines
+    }
+
+    // MARK: - Unsatisfied flag (persisted)
+
+    private func markUnsatisfied(_ alarmID: UUID) {
+        unsatisfiedAlarmID = alarmID
+        defaults.set(alarmID.uuidString, forKey: unsatisfiedKey)
+    }
+
+    private func clearUnsatisfied() {
+        unsatisfiedAlarmID = nil
+        defaults.removeObject(forKey: unsatisfiedKey)
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate (reminders only)
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        // Streak / bedtime reminders show as normal banners. Anything else is a
+        // relic from an older build's alarm notifications — suppress it; alarms
+        // ring exclusively through AlarmKit + the engine now.
+        if Self.reminderIDs.contains(notification.request.identifier) {
+            return [.banner, .sound, .list]
+        }
+        return []
+    }
+}
