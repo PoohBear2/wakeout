@@ -36,13 +36,19 @@ struct PushupAlarmApp: App {
                 // in-app language (charts, pickers, relative dates), not the
                 // device language — otherwise one screen mixes both.
                 .environment(\.locale, l10n.language.locale)
-                .preferredColorScheme(appTheme == "dark" ? .dark
-                                      : appTheme == "light" ? .light : nil)
+                // Appearance is applied to the WINDOW (see `AppTheme.apply`),
+                // not with `.preferredColorScheme`: the latter re-resolves
+                // the whole tree's environment on every flip, which on this
+                // screen (materials, blurs, the animated orb, a List) made
+                // the second and later toggles lag visibly.
                 .task { await storeManager.start() }
+                .onAppear { AppTheme.apply(appTheme) }
+                .onChange(of: appTheme) { _, value in AppTheme.apply(value) }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .background: engine.appMovedToBackground()
                     case .active:
+                        AppTheme.apply(appTheme)   // the window exists by now
                         engine.appBecameActive()
                         // Pick up renewals / refunds / purchases made elsewhere.
                         Task { await storeManager.refreshEntitlements() }

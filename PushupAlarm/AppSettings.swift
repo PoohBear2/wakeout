@@ -1,4 +1,20 @@
 import Foundation
+import UIKit
+
+/// The app-wide light/dark override. Applied at the UIKit window level, which
+/// is instant and animated by the system; SwiftUI reads the resulting trait
+/// through `colorScheme` exactly as if `.preferredColorScheme` had been used.
+enum AppTheme {
+    @MainActor
+    static func apply(_ raw: String) {
+        let style: UIUserInterfaceStyle = raw == "dark" ? .dark : raw == "light" ? .light : .unspecified
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows where window.overrideUserInterfaceStyle != style {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+    }
+}
 
 /// Central definitions for user-tunable app settings (Milestone 8).
 ///
@@ -11,6 +27,8 @@ enum AppSettings {
     static let bedtimeEnabled  = "settings.bedtimeEnabled"
     static let bedtimeHour     = "settings.bedtimeHour"
     static let bedtimeMinute   = "settings.bedtimeMinute"
+    /// Reps the bedtime alarm asks for (kept small — it's a wind-down).
+    static let bedtimeReps     = "settings.bedtimeReps"
     static let streakNudgeEnabled = "settings.streakNudgeEnabled"
 
     /// Has the user completed first-launch onboarding? (`UserDefaults.standard`)
@@ -27,6 +45,7 @@ enum AppSettings {
             bedtimeEnabled: false,
             bedtimeHour: 22,
             bedtimeMinute: 30,
+            bedtimeReps: 5,
             streakNudgeEnabled: true,
         ])
     }

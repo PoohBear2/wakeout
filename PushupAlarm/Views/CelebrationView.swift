@@ -10,6 +10,8 @@ struct CelebrationInfo: Identifiable, Equatable {
     let totalPushups: Int
     var exercise: Exercise = .pushup
     var completedAt: Date = Date()
+    /// Bedtime pushups: quieter copy ("Sleep well"), no morning framing.
+    var isBedtime: Bool = false
 }
 
 struct CelebrationView: View {
@@ -67,6 +69,12 @@ struct CelebrationView: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.85))
 
+                if info.isBedtime {
+                    Text(L("Wind-down done. Sleep well 🌙"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+
                 HStack(spacing: 36) {
                     stat("\(info.streak)", L("day streak"), "flame.fill")
                     stat("\(info.totalPushups)", L("total"), "sum")
@@ -107,7 +115,8 @@ struct CelebrationView: View {
             try? await Task.sleep(for: .seconds(0.3))   // let the UI settle
             guard !Task.isCancelled else { return }
             shareImage = ShareCardRenderer.image(
-                headline: L("%d pushups done", info.pushups),
+                headline: info.isBedtime ? L("%d bedtime pushups done", info.pushups)
+                                         : L("%d pushups done", info.pushups),
                 streak: info.streak,
                 totalPushups: info.totalPushups)
         }

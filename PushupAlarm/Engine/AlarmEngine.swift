@@ -84,11 +84,14 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// Evening hour (24h) for the streak-protection nudge.
     private let streakNudgeHour = 20
     private let streakNudgeID = "streak-nudge"
-    private let bedtimeID = "bedtime-reminder"
+    /// Identifier of the pre-1.7 bedtime NOTIFICATION. Bedtime is a real
+    /// (calm) alarm now — see `syncBedtimeAlarm` — so any leftover request
+    /// with this id is removed once and never re-added.
+    private let legacyBedtimeID = "bedtime-reminder"
 
     /// Standalone reminders that behave as normal notifications. Static so the
     /// nonisolated delegate can read it.
-    static let reminderIDs: Set<String> = ["streak-nudge", "bedtime-reminder"]
+    static let reminderIDs: Set<String> = ["streak-nudge"]
 
     /// True on iOS 26+ once AlarmKit is authorized and observing.
     private(set) var alarmKitActive = false
@@ -157,6 +160,10 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         if defaults.bool(forKey: AppSettings.onboarded) {
             await setupAlarmKitIfAvailable()
         }
+
+        // Bedtime pushups: make sure the store's bedtime alarm matches the
+        // settings (this also migrates a pre-1.7 "bedtime reminder").
+        syncBedtimeAlarm()
 
         // Enforce the contract BEFORE rescheduling (which refreshes the
         // missed-fire records): first any challenge that was engaged but never
@@ -257,15 +264,61 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
 
     // MARK: - Reminders: streak nudge (M7) + bedtime (M8)
 
-    /// Re-schedule both reminders from the current settings. Called at launch,
-    /// after any reschedule, and when Settings change.
-    func applySettings() { applyReminders() }
+    /// Settings changed: sync the bedtime alarm and re-schedule the streak
+    /// reminder from the current settings.
+    func applySettings() {
+        syncBedtimeAlarm()
+        applyReminders()
+    }
 
     private func applyReminders() {
         scheduleStreakNudge()
-        scheduleBedtime()
+        UNUserNotificationCenter.current()
+            .removePendingNotificationRequests(withIdentifiers: [legacyBedtimeID])
         // Top up the AI affirmation pool for future notifications.
         AffirmationProvider.shared.replenish()
+    }
+
+    // MARK: - Bedtime pushups (a calm alarm managed from Settings)
+
+    /// Make the store's single bedtime alarm match Settings: create it when
+    /// bedtime pushups are switched on, update it when the time or reps
+    /// change, delete it when switched off. It is an ordinary `Alarm` to the
+    /// rest of the engine (same daemon registration, same challenge, same
+    /// stats) — only its `kind` changes the mood: calm tone, no vibration,
+    /// "Time to wind down" on the lock screen.
+    private func syncBedtimeAlarm() {
+        guard let store else { return }
+        let enabled = defaults.bool(forKey: AppSettings.bedtimeEnabled)
+        let existing = store.bedtimeAlarm
+
+        guard enabled else {
+            if let existing { store.delete(existing) }
+            return
+        }
+
+        let hour = defaults.integer(forKey: AppSettings.bedtimeHour)
+        let minute = defaults.integer(forKey: AppSettings.bedtimeMinute)
+        let reps = max(1, defaults.integer(forKey: AppSettings.bedtimeReps))
+
+        if var alarm = existing {
+            guard alarm.hour != hour || alarm.minute != minute
+                || alarm.pushupCount != reps || !alarm.isEnabled
+                || alarm.repeatDays.count != 7 else { return }
+            alarm.hour = hour
+            alarm.minute = minute
+            alarm.pushupCount = reps
+            alarm.repeatDays = Set(Weekday.allCases)
+            alarm.isEnabled = true
+            store.update(alarm)
+        } else {
+            store.add(Alarm(hour: hour, minute: minute,
+                            repeatDays: Set(Weekday.allCases),
+                            difficulty: .beginner,
+                            pushupCount: reps,
+                            sound: AlarmSound.bedtime.id,
+                            kind: .bedtime))
+        }
     }
 
     /// The moment an alarm starts ringing, drop one encouraging
@@ -285,8 +338,9 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
 
             // Ask the on-device model for a fresh line, but give it a hard
             // 3-second budget — an alarm-time notification must land NOW.
+            // (Bedtime uses its own calm copy — no morning affirmation.)
             var line: String?
-            if Intelligence.isAvailable {
+            if Intelligence.isAvailable, !alarm.isBedtime {
                 line = await withTaskGroup(of: String?.self) { group in
                     group.addTask {
                         (await Intelligence.affirmations(count: 1)).first
@@ -302,8 +356,13 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             }
 
             let content = UNMutableNotificationContent()
-            content.title = L("You’ve got this 💪")
-            content.body = line ?? AffirmationProvider.shared.next()
+            if alarm.isBedtime {
+                content.title = L("Wind down 🌙")
+                content.body = L("A few easy reps, then lights out. Sleep well.")
+            } else {
+                content.title = L("You’ve got this 💪")
+                content.body = line ?? AffirmationProvider.shared.next()
+            }
             content.interruptionLevel = .timeSensitive
             // In an async context `add` resolves to the async throwing
             // overload — a failed post is fine to ignore (best-effort).
@@ -329,23 +388,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         comps.minute = 0
         let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
         center.add(UNNotificationRequest(identifier: streakNudgeID, content: content, trigger: trigger))
-    }
-
-    private func scheduleBedtime() {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [bedtimeID])
-        guard defaults.bool(forKey: AppSettings.bedtimeEnabled) else { return }
-
-        let content = UNMutableNotificationContent()
-        content.title = L("Time to wind down 😴")
-        content.body = AffirmationProvider.shared.next()
-        content.interruptionLevel = .active
-
-        var comps = DateComponents()
-        comps.hour = defaults.integer(forKey: AppSettings.bedtimeHour)
-        comps.minute = defaults.integer(forKey: AppSettings.bedtimeMinute)
-        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-        center.add(UNNotificationRequest(identifier: bedtimeID, content: content, trigger: trigger))
     }
 
     // MARK: - App lifecycle
@@ -616,28 +658,30 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         alarmKitArmGuard(alarm.id)
 
         stats?.logFire(alarmID: alarm.id)
-        RingtonePlayer.shared.startRinging(fileName: AlarmSound.resolve(alarm.sound).fileName)
+        let fileName = AlarmSound.resolve(alarm.sound).fileName
+        RingtonePlayer.shared.startRinging(fileName: fileName, calm: alarm.isBedtime)
         markUnsatisfied(alarm.id)
         // This occurrence is now ENGAGED (the unsatisfied flag owns it from
         // here), so its missed-fire record moves on to the next occurrence.
         refreshExpectedFire(for: alarm)
         ringingAlarm = alarm
-        startRingWatchdog(fileName: AlarmSound.resolve(alarm.sound).fileName)
+        startRingWatchdog(fileName: fileName, calm: alarm.isBedtime)
         postEncouragement(for: alarm)
     }
 
     /// Keep the ring loud for the ENTIRE challenge, even while backgrounded
     /// mid-ring (audio interruptions, the camera starting, etc. can silence the
     /// player; `startRinging` is a no-op while it's genuinely still playing).
-    /// Also pulses the vibration motor each tick while the challenge is up.
-    private func startRingWatchdog(fileName: String) {
+    /// Also pulses the vibration motor each tick while the challenge is up
+    /// (wake-up alarms only — the bedtime alarm is deliberately gentle).
+    private func startRingWatchdog(fileName: String, calm: Bool) {
         stopRingWatchdog()
         let timer = Timer(timeInterval: 2, repeats: true) { _ in
             Task { @MainActor in
                 let engine = AlarmEngine.shared
                 guard let ringing = engine.ringingAlarm, engine.completion == nil else { return }
-                RingtonePlayer.shared.startRinging(fileName: fileName)
-                AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+                RingtonePlayer.shared.startRinging(fileName: fileName, calm: calm)
+                if !calm { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) }
                 // Keep the daemon's guard registration ~15 s ahead of "now"
                 // for as long as the challenge is up (see alarmKitArmGuard):
                 // refreshed every ~5 s, so at any instant the system holds a
@@ -692,7 +736,8 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             streak: stats?.currentStreak ?? 0,
             totalPushups: stats?.totalPushups ?? 0,
             exercise: alarm.exercise,
-            completedAt: Date())
+            completedAt: Date(),
+            isBedtime: alarm.isBedtime)
         // ringingAlarm stays set so the cover remains and shows the celebration.
     }
 

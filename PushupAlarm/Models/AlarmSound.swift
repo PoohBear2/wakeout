@@ -10,6 +10,9 @@ struct AlarmSound: Identifiable, Hashable {
     let id: String
     let displayName: String
     let fileName: String
+    /// Calm tones reserved for the bedtime alarm — never offered in the
+    /// wake-up picker, never Pro-gated.
+    var bedtimeOnly = false
 
     /// The full library, in picker order. "Classic" reuses the M4 alarm tone.
     static let all: [AlarmSound] = [
@@ -19,9 +22,17 @@ struct AlarmSound: Identifiable, Hashable {
         AlarmSound(id: "beacon",  displayName: "Beacon",  fileName: "beacon.wav"),
         AlarmSound(id: "pulse",   displayName: "Pulse",   fileName: "pulse.wav"),
         AlarmSound(id: "sonar",   displayName: "Sonar",   fileName: "sonar.wav"),
+        // Bedtime: a soft pentatonic bell phrase over a slow pad, mixed well
+        // below full scale. Loops seamlessly (12 s, faded ends).
+        AlarmSound(id: "dusk",    displayName: "Dusk",    fileName: "dusk.wav", bedtimeOnly: true),
     ]
 
+    /// What the wake-up alarm's sound picker offers.
+    static let pickable: [AlarmSound] = all.filter { !$0.bedtimeOnly }
+
     static let `default` = all[0]
+    /// The bedtime alarm's tone.
+    static let bedtime = all.first { $0.id == "dusk" }!
 
     /// Resolve a stored sound identifier to a sound. Falls back to Classic, and
     /// also accepts legacy display-name values (e.g. "Default", "Radar") that

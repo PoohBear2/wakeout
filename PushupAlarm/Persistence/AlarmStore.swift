@@ -16,6 +16,13 @@ final class AlarmStore: ObservableObject {
     /// The engine wires this up to re-sync the scheduled notifications.
     var onAlarmsChanged: (([Alarm]) -> Void)?
 
+    /// The wake-up alarms — what the alarm list shows and what the free
+    /// tier counts. (The bedtime alarm lives in Settings.)
+    var wakeAlarms: [Alarm] { alarms.filter { !$0.isBedtime } }
+
+    /// The single bedtime alarm, if bedtime pushups are on.
+    var bedtimeAlarm: Alarm? { alarms.first { $0.isBedtime } }
+
     private let defaults: UserDefaults
     private let storageKey = "alarms.v1"
 

@@ -28,8 +28,9 @@ struct RingingView: View {
                     // The engine's ring watchdog keeps the tone (and a
                     // vibration pulse) going for the whole challenge — this
                     // is just the immediate first assertion when the cover lands.
-                    RingtonePlayer.shared.startRinging(fileName: AlarmSound.resolve(alarm.sound).fileName)
-                    vibrate()
+                    RingtonePlayer.shared.startRinging(fileName: AlarmSound.resolve(alarm.sound).fileName,
+                                                       calm: alarm.isBedtime)
+                    if !alarm.isBedtime { vibrate() }
                 }
             }
         }

@@ -60,13 +60,13 @@ struct ContentView: View {
                 if onboarded {
                     PermissionsBanner(permissions: permissions)
                 }
-                if store.alarms.isEmpty {
+                if store.wakeAlarms.isEmpty {
                     Spacer()
                     emptyState
                     Spacer()
                 } else {
                     List {
-                        ForEach(store.alarms) { alarm in
+                        ForEach(store.wakeAlarms) { alarm in
                             Button {
                                 editorTarget = .edit(alarm)
                             } label: {
@@ -85,6 +85,9 @@ struct ContentView: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                }
+                if let bedtime = store.bedtimeAlarm {
+                    bedtimeRow(bedtime)
                 }
             }
             .background(AppBackdrop())
@@ -293,7 +296,7 @@ struct ContentView: View {
     // MARK: - Gated actions
 
     private func addAlarmTapped() {
-        if storeManager.canAddAlarm(currentCount: store.alarms.count) {
+        if storeManager.canAddAlarm(currentCount: store.wakeAlarms.count) {
             editorTarget = .new
         } else {
             showingPaywall = true
@@ -347,6 +350,31 @@ struct ContentView: View {
         }
         .padding(12)
         .glassCard(cornerRadius: 16)
+    }
+
+    /// The bedtime alarm lives in Settings; this quiet strip just shows it's
+    /// on and opens Settings to change it.
+    private func bedtimeRow(_ alarm: Alarm) -> some View {
+        Button { showingSettings = true } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "moon.stars.fill")
+                    .foregroundStyle(Theme.violet)
+                Text(L("Bedtime pushups · %@ · %d reps", alarm.displayTime, alarm.pushupCount))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .glassCard(cornerRadius: 14)
+            .contentShape(RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.bottom, 8)
     }
 
     private var emptyState: some View {

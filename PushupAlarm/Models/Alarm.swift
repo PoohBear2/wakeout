@@ -85,11 +85,25 @@ enum Weekday: Int, Codable, CaseIterable, Identifiable, Comparable {
     }
 }
 
+/// What an alarm is FOR. Same engine, same challenge — different mood.
+enum AlarmKind: String, Codable {
+    /// The morning alarm: loud tone, vibration, "Time to move".
+    case wake
+    /// The bedtime alarm (Settings → Bedtime pushups): a calm tone at a
+    /// gentler volume, no vibration, "Time to wind down". Managed by
+    /// Settings, not by the alarm list — there is at most one, it repeats
+    /// every day, and it never counts toward the free-tier alarm limit.
+    case bedtime
+}
+
 /// A single alarm.
 ///
 /// `Codable` so it can be persisted, `Identifiable` for SwiftUI lists.
 struct Alarm: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
+
+    /// Wake-up (the default) or bedtime.
+    var kind: AlarmKind = .wake
 
     /// Hour of day, 0...23.
     var hour: Int
@@ -121,7 +135,9 @@ struct Alarm: Identifiable, Codable, Equatable {
          pushupCount: Int? = nil,
          exercise: Exercise = .pushup,
          sound: String = "default",
-         isEnabled: Bool = true) {
+         isEnabled: Bool = true,
+         kind: AlarmKind = .wake) {
+        self.kind = kind
         self.hour = hour
         self.minute = minute
         self.repeatDays = repeatDays
@@ -136,7 +152,7 @@ struct Alarm: Identifiable, Codable, Equatable {
     // (they default to pushups) — otherwise decoding old data would throw and
     // wipe the user's alarms.
     private enum CodingKeys: String, CodingKey {
-        case id, hour, minute, repeatDays, pushupCount, difficulty, exercise, sound, isEnabled
+        case id, hour, minute, repeatDays, pushupCount, difficulty, exercise, sound, isEnabled, kind
     }
 
     init(from decoder: Decoder) throws {
@@ -150,7 +166,10 @@ struct Alarm: Identifiable, Codable, Equatable {
         exercise = try c.decodeIfPresent(Exercise.self, forKey: .exercise) ?? .pushup
         sound = try c.decodeIfPresent(String.self, forKey: .sound) ?? "default"
         isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        kind = try c.decodeIfPresent(AlarmKind.self, forKey: .kind) ?? .wake
     }
+
+    var isBedtime: Bool { kind == .bedtime }
 }
 
 extension Alarm {

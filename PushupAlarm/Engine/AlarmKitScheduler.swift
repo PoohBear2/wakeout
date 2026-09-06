@@ -75,6 +75,16 @@ final class AlarmKitScheduler {
     private struct Registration: Codable, Equatable {
         var kitID: UUID          // the daemon-side scheduling id (always fresh)
         var fingerprint: String  // encodes the schedule we registered
+        /// Bedtime alarm → calm alert copy / calm re-ring sound. Optional so
+        /// state saved by builds before it existed still decodes (nil = wake).
+        var calm: Bool?
+    }
+
+    /// Is this app alarm the calm bedtime one? Answered from persisted
+    /// state, because re-arms run in an intent's background launch without
+    /// the alarm store.
+    private func isCalm(_ appID: UUID) -> Bool {
+        registrations[appID]?.calm ?? false
     }
 
     /// App alarm id → its single daemon registration. Persisted so an alerting
@@ -247,7 +257,8 @@ final class AlarmKitScheduler {
             AlarmDiagnostics.log("Sync: (re)registering \(plan.alarm.displayTime) (\(plan.alarm.repeatSummary)) — \(reason)")
             if let newKitID = await scheduleVerified(plan.alarm, schedule: plan.schedule) {
                 let old = current?.kitID
-                registrations[appID] = Registration(kitID: newKitID, fingerprint: plan.fingerprint)
+                registrations[appID] = Registration(kitID: newKitID, fingerprint: plan.fingerprint,
+                                                    calm: plan.alarm.isBedtime)
                 saveState()
                 if let old, old != newKitID, daemonIDs.contains(old) {
                     try? manager.cancel(id: old)
@@ -372,12 +383,12 @@ final class AlarmKitScheduler {
         if alarm.repeatDays.isEmpty {
             guard let fire = alarm.nextFireDate() else { return nil }
             let schedule = AlarmKit.Alarm.Schedule.fixed(fire)
-            // ":c6" = config generation 6 (adds the language tag, so a language
-            // change re-registers alarms with a translated alert; c5 = OS tag; c4 = "Do
-            // workout" stop control that opens the challenge; c3 = honest
-            // white Stop; c2 = no-snooze + re-arm). Bumping it makes the next
-            // sync re-register every alarm scheduled with an older config.
-            let fingerprint = "once:\(Int(fire.timeIntervalSince1970)):c6:\(AppLanguage.current.rawValue):\(Self.osTag)"
+            // ":c7" = config generation 7 (adds the alarm KIND, so the bedtime
+            // alarm gets its calm alert copy; c6 = language tag; c5 = OS tag;
+            // c4 = "Do workout" stop control that opens the challenge; c3 =
+            // honest white Stop; c2 = no-snooze + re-arm). Bumping it makes the
+            // next sync re-register every alarm scheduled with an older config.
+            let fingerprint = "once:\(Int(fire.timeIntervalSince1970)):c7:\(alarm.kind.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
             return (schedule, fingerprint)
         } else {
             let time = AlarmKit.Alarm.Schedule.Relative.Time(hour: alarm.hour, minute: alarm.minute)
@@ -386,7 +397,7 @@ final class AlarmKitScheduler {
                 AlarmKit.Alarm.Schedule.Relative(time: time, repeats: .weekly(weekdays))
             )
             let days = alarm.repeatDays.sorted().map { String($0.rawValue) }.joined(separator: ",")
-            let fingerprint = "weekly:\(alarm.hour):\(alarm.minute):\(days):c6:\(AppLanguage.current.rawValue):\(Self.osTag)"
+            let fingerprint = "weekly:\(alarm.hour):\(alarm.minute):\(days):c7:\(alarm.kind.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
             return (schedule, fingerprint)
         }
     }
@@ -406,6 +417,7 @@ final class AlarmKitScheduler {
             appID: alarm.id,
             label: "\(alarm.id) (\(alarm.hour):\(String(format: "%02d", alarm.minute)))",
             schedule: alarmSchedule,
+            calm: alarm.isBedtime,
             attempts: attempts)
     }
 
@@ -416,9 +428,11 @@ final class AlarmKitScheduler {
         appID: UUID,
         label: String,
         schedule alarmSchedule: AlarmKit.Alarm.Schedule,
+        calm: Bool? = nil,
         attempts: Int = 3
     ) async -> UUID? {
-        let configuration = configuration(stopID: appID, schedule: alarmSchedule)
+        let configuration = configuration(stopID: appID, schedule: alarmSchedule,
+                                          calm: calm ?? isCalm(appID))
 
         for attempt in 1...attempts {
             let kitID = UUID()   // fresh id every attempt — never collides
@@ -463,7 +477,8 @@ final class AlarmKitScheduler {
 
     private func configuration(
         stopID appID: UUID,
-        schedule alarmSchedule: AlarmKit.Alarm.Schedule
+        schedule alarmSchedule: AlarmKit.Alarm.Schedule,
+        calm: Bool = false
     ) -> AlarmManager.AlarmConfiguration<Metadata> {
         // The alert has exactly ONE button:
         //   • The system-REQUIRED stop control (Apple platform rule:
@@ -476,19 +491,21 @@ final class AlarmKitScheduler {
         //     changeable.) A daemon re-arm is scheduled as a safety net in
         //     case the foreground hop is abandoned at the unlock prompt.
         //   • There is deliberately NO secondary (snooze) button.
+        // Bedtime: same one-button alert, calmer words and a night tint.
         let alert = AlarmPresentation.Alert(
-            title: LocalizedStringResource(stringLiteral: L("Time to move 💪")),
+            title: LocalizedStringResource(stringLiteral: calm ? L("Time to wind down 🌙") : L("Time to move 💪")),
             stopButton: AlarmButton(
                 text: LocalizedStringResource(stringLiteral: L("Do workout")),
                 textColor: .white,
-                systemImageName: "figure.strengthtraining.traditional"
+                systemImageName: calm ? "moon.stars.fill" : "figure.strengthtraining.traditional"
             )
         )
 
         let attributes = AlarmAttributes<Metadata>(
             presentation: AlarmPresentation(alert: alert),
             metadata: Metadata(),
-            tintColor: Color(red: 0.46, green: 0.43, blue: 0.94)
+            tintColor: calm ? Color(red: 0.30, green: 0.24, blue: 0.66)
+                            : Color(red: 0.46, green: 0.43, blue: 0.94)
         )
 
         // `stopIntent` is the teeth: when the user taps Stop, the system stops
@@ -671,7 +688,8 @@ final class AlarmKitScheduler {
             let kitID = UUID()
             let config = configuration(
                 stopID: appID,
-                schedule: .fixed(base.addingTimeInterval(Double(i) * Self.chainSpacing)))
+                schedule: .fixed(base.addingTimeInterval(Double(i) * Self.chainSpacing)),
+                calm: isCalm(appID))
             do {
                 _ = try await manager.schedule(id: kitID, configuration: config)
                 ids.append(kitID)
@@ -723,13 +741,20 @@ final class AlarmKitScheduler {
             + (0..<Self.tailCount).map { "rering-\(appID.uuidString)-t\($0)" }
     }
 
-    private func volleyContent() -> UNMutableNotificationContent {
+    private func volleyContent(appID: UUID) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
-        content.title = L("Alarm still on 💪")
-        content.body = L("Your pushups aren't done. Get back in there.")
+        let calm = isCalm(appID)
+        if calm {
+            content.title = L("Bedtime pushups still on 🌙")
+            content.body = L("A few easy reps and you're done for the day.")
+        } else {
+            content.title = L("Alarm still on 💪")
+            content.body = L("Your pushups aren't done. Get back in there.")
+        }
         // Bundled tone (< 30 s, so usable as a notification sound). Loud on
-        // an unlocked phone, which is the whole point.
-        content.sound = UNNotificationSound(named: UNNotificationSoundName("alarm_loop.wav"))
+        // an unlocked phone, which is the whole point — soft for bedtime.
+        content.sound = UNNotificationSound(named: UNNotificationSoundName(
+            calm ? AlarmSound.bedtime.fileName : AlarmSound.default.fileName))
         content.interruptionLevel = .timeSensitive
         return content
     }
@@ -748,7 +773,7 @@ final class AlarmKitScheduler {
             AlarmDiagnostics.log("⚠️ notifications not authorized — unlocked-screen re-rings will be vibration-only (AlarmKit limitation)")
             return
         }
-        let content = volleyContent()
+        let content = volleyContent(appID: appID)
         for i in 0..<Self.burstCount {
             let t = max(seconds + 3 + Self.burstSpacing + Double(i) * Self.burstSpacing, 1)
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: t, repeats: false)
@@ -766,7 +791,7 @@ final class AlarmKitScheduler {
     /// minutes. Re-based with the chain tail.
     private func scheduleVolleyTail(appID: UUID, guardDelay seconds: TimeInterval) {
         let center = UNUserNotificationCenter.current()
-        let content = volleyContent()
+        let content = volleyContent(appID: appID)
         let first = seconds + 274   // residue 4 (mod 30), never on the chain grid
         for i in 0..<Self.tailCount {
             let t = max(first + Double(i) * Self.tailSpacing, 1)

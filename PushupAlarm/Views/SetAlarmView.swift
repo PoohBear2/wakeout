@@ -131,7 +131,7 @@ struct SetAlarmView: View {
         if existing == nil {
             // Re-check the free-tier limit at save time — the + button checks
             // it too, but replayed queued taps can race past that gate.
-            guard storeManager.canAddAlarm(currentCount: store.alarms.count) else {
+            guard storeManager.canAddAlarm(currentCount: store.wakeAlarms.count) else {
                 // Don't silently drop the alarm: show why, and let a
                 // purchase made from the sheet save it on the next tap.
                 didSave = false
@@ -154,7 +154,7 @@ private struct SoundPickerView: View {
     @State private var showingPaywall = false
 
     var body: some View {
-        List(AlarmSound.all) { sound in
+        List(AlarmSound.pickable) { sound in
             let locked = storeManager.isSoundLocked(sound)
             Button {
                 if locked {

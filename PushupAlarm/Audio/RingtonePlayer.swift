@@ -69,7 +69,9 @@ final class RingtonePlayer: NSObject {
 
     /// Start the loud, looping alarm tone using the given bundle file. Safe to
     /// call repeatedly (the sound is locked in for the duration of a ring).
-    func startRinging(fileName: String = AlarmSound.default.fileName) {
+    /// `calm` is the bedtime alarm: the volume floor is lower (45 % instead
+    /// of 70 %) so a soft tone stays soft.
+    func startRinging(fileName: String = AlarmSound.default.fileName, calm: Bool = false) {
         // Re-assert rather than early-return on `isRinging`: if something (e.g.
         // the camera starting) silenced the player, this restarts it. No-op only
         // when audio is genuinely still playing.
@@ -78,7 +80,7 @@ final class RingtonePlayer: NSObject {
         // per (re)start, not on every watchdog tick: re-pinning the level
         // every 2 s fought the hardware buttons for the whole challenge and
         // is the kind of behaviour App Review flags. See SystemVolume.
-        SystemVolume.shared.boostForAlarm()
+        SystemVolume.shared.boostForAlarm(to: calm ? 0.45 : 0.7)
         stopPreview()
         activateSession()
         guard let url = Self.url(forFile: fileName) ?? Self.url(forFile: AlarmSound.default.fileName) else {

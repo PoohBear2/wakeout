@@ -197,8 +197,7 @@ extension Localization {
         // Settings
         "Subscription": "Suscripción", "Wakeout Pro is active": "Wakeout Pro está activo",
         "Manage subscription": "Gestionar suscripción", "Restore Purchases": "Restaurar compras",
-        "Reminders": "Recordatorios", "Streak reminder (8pm)": "Recordatorio de racha (20:00)",
-        "Bedtime reminder": "Recordatorio para dormir", "Bedtime": "Hora de dormir",
+        "Reminders": "Recordatorios", "Streak reminder (8pm)": "Recordatorio de racha (20:00)", "Bedtime": "Hora de dormir",
         "Diagnostics": "Diagnóstico", "Alarm Diagnostics": "Diagnóstico de alarmas",
         "See exactly what's scheduled with iOS right now, and a log of every alarm event.": "Consulta qué está programado ahora mismo en iOS y un registro de cada evento de alarma.",
         "About": "Acerca de", "Version": "Versión", "Support & FAQ": "Ayuda y preguntas",
@@ -289,7 +288,6 @@ extension Localization {
         "Sorry, I couldn't answer that one. Mind rephrasing?": "Perdón, no pude responder eso. ¿Puedes reformularlo?",
         // Notifications + system alert
         "Keep your streak alive 🔥": "Mantén viva tu racha 🔥",
-        "Time to wind down 😴": "Hora de relajarse 😴",
         "Time to move 💪": "Hora de moverse 💪", "Do workout": "Hacer ejercicio",
         // Support FAQ
         "The alarm that only turns off once you've done your pushups. Here's how to get the most out of it, and what to do if something isn't working.": "La alarma que solo se apaga cuando haces tus flexiones. Aquí tienes cómo sacarle el máximo partido y qué hacer si algo no funciona.",
@@ -425,6 +423,17 @@ extension Localization {
         "10 reps · half-depth pushups": "10 repeticiones · flexiones a media profundidad",
         "20 reps · full lockout, deep bottom": "20 repeticiones · brazos totalmente extendidos, bajada profunda",
         "Please keep your message under %d characters.": "Por favor, limita tu mensaje a %d caracteres.",
+        // Bedtime pushups (calm alarm).
+        "%d bedtime pushups done": "%d flexiones de antes de dormir hechas",
+        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "Una alarma tranquila a la hora de dormir: un tono suave en lugar de la sirena de despertar, sin vibración y unas pocas repeticiones fáciles antes de apagar la luz. Suena como cualquier alarma: con el teléfono bloqueado, en silencio o en un modo de concentración.",
+        "A few easy reps and you're done for the day.": "Unas pocas repeticiones fáciles y terminas el día.",
+        "A few easy reps, then lights out. Sleep well.": "Unas pocas repeticiones fáciles y luego a dormir. Que descanses.",
+        "Bedtime pushups": "Flexiones antes de dormir",
+        "Bedtime pushups still on 🌙": "Las flexiones de antes de dormir siguen pendientes 🌙",
+        "Bedtime pushups · %@ · %d reps": "Flexiones antes de dormir · %@ · %d repeticiones",
+        "Time to wind down 🌙": "Hora de relajarse 🌙",
+        "Wind down 🌙": "Relájate 🌙",
+        "Wind-down done. Sleep well 🌙": "Relajación completada. Que descanses 🌙",
     ]
 }
 
@@ -451,8 +460,7 @@ extension Localization {
         "Add Alarm": "Nouvelle alarme", "Edit Alarm": "Modifier l’alarme",
         "Subscription": "Abonnement", "Wakeout Pro is active": "Wakeout Pro est actif",
         "Manage subscription": "Gérer l’abonnement", "Restore Purchases": "Restaurer les achats",
-        "Reminders": "Rappels", "Streak reminder (8pm)": "Rappel de série (20 h)",
-        "Bedtime reminder": "Rappel de coucher", "Bedtime": "Heure du coucher",
+        "Reminders": "Rappels", "Streak reminder (8pm)": "Rappel de série (20 h)", "Bedtime": "Heure du coucher",
         "Diagnostics": "Diagnostic", "Alarm Diagnostics": "Diagnostic des alarmes",
         "See exactly what's scheduled with iOS right now, and a log of every alarm event.": "Voyez exactement ce qui est programmé dans iOS en ce moment, et un journal de chaque événement d’alarme.",
         "About": "À propos", "Version": "Version", "Support & FAQ": "Aide et FAQ",
@@ -534,7 +542,6 @@ extension Localization {
         "Hey! I'm your on-device coach 💪 Ask me anything: workouts, form, motivation, nutrition basics, or whatever's on your mind.": "Salut ! Je suis votre coach sur l’appareil 💪 Demandez-moi ce que vous voulez : entraînements, technique, motivation, bases de nutrition, ou ce qui vous passe par la tête.",
         "Sorry, I couldn't answer that one. Mind rephrasing?": "Désolé, je n’ai pas pu répondre. Pouvez-vous reformuler ?",
         "Keep your streak alive 🔥": "Gardez votre série en vie 🔥",
-        "Time to wind down 😴": "Il est l’heure de décompresser 😴",
         "Time to move 💪": "C’est l’heure de bouger 💪", "Do workout": "Faire l’exercice",
         "The alarm that only turns off once you've done your pushups. Here's how to get the most out of it, and what to do if something isn't working.": "L’alarme qui ne s’éteint qu’une fois vos pompes faites. Voici comment en tirer le meilleur, et quoi faire si quelque chose ne marche pas.",
         "How do I turn off the alarm?": "Comment éteindre l’alarme ?",
@@ -667,6 +674,17 @@ extension Localization {
         "10 reps · half-depth pushups": "10 répétitions · pompes à mi-profondeur",
         "20 reps · full lockout, deep bottom": "20 répétitions · bras tendus en haut, descente profonde",
         "Please keep your message under %d characters.": "Merci de limiter votre message à %d caractères.",
+        // Bedtime pushups (calm alarm).
+        "%d bedtime pushups done": "%d pompes du coucher faites",
+        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "Une alarme douce au coucher : un son calme au lieu de la sirène du réveil, sans vibration, et quelques répétitions faciles avant d’éteindre. Sonne comme toute alarme — téléphone verrouillé, en silencieux ou en mode Concentration.",
+        "A few easy reps and you're done for the day.": "Quelques répétitions faciles et la journée est finie.",
+        "A few easy reps, then lights out. Sleep well.": "Quelques répétitions faciles, puis extinction des feux. Bonne nuit.",
+        "Bedtime pushups": "Pompes du coucher",
+        "Bedtime pushups still on 🌙": "Pompes du coucher toujours en attente 🌙",
+        "Bedtime pushups · %@ · %d reps": "Pompes du coucher · %@ · %d répétitions",
+        "Time to wind down 🌙": "C’est l’heure de se détendre 🌙",
+        "Wind down 🌙": "Détends-toi 🌙",
+        "Wind-down done. Sleep well 🌙": "Détente terminée. Bonne nuit 🌙",
     ]
 }
 
@@ -693,8 +711,7 @@ extension Localization {
         "Add Alarm": "Neuer Wecker", "Edit Alarm": "Wecker bearbeiten",
         "Subscription": "Abo", "Wakeout Pro is active": "Wakeout Pro ist aktiv",
         "Manage subscription": "Abo verwalten", "Restore Purchases": "Käufe wiederherstellen",
-        "Reminders": "Erinnerungen", "Streak reminder (8pm)": "Serien-Erinnerung (20 Uhr)",
-        "Bedtime reminder": "Schlafenszeit-Erinnerung", "Bedtime": "Schlafenszeit",
+        "Reminders": "Erinnerungen", "Streak reminder (8pm)": "Serien-Erinnerung (20 Uhr)", "Bedtime": "Schlafenszeit",
         "Diagnostics": "Diagnose", "Alarm Diagnostics": "Wecker-Diagnose",
         "See exactly what's scheduled with iOS right now, and a log of every alarm event.": "Sieh genau, was gerade in iOS geplant ist, plus ein Protokoll aller Wecker-Ereignisse.",
         "About": "Info", "Version": "Version", "Support & FAQ": "Hilfe & FAQ",
@@ -776,7 +793,6 @@ extension Localization {
         "Hey! I'm your on-device coach 💪 Ask me anything: workouts, form, motivation, nutrition basics, or whatever's on your mind.": "Hey! Ich bin dein Coach auf dem Gerät 💪 Frag mich alles, Workouts, Technik, Motivation, Ernährungs-Basics oder was dich sonst beschäftigt.",
         "Sorry, I couldn't answer that one. Mind rephrasing?": "Sorry, das konnte ich nicht beantworten. Magst du es umformulieren?",
         "Keep your streak alive 🔥": "Halte deine Serie am Leben 🔥",
-        "Time to wind down 😴": "Zeit, runterzukommen 😴",
         "Time to move 💪": "Zeit, dich zu bewegen 💪", "Do workout": "Workout machen",
         "The alarm that only turns off once you've done your pushups. Here's how to get the most out of it, and what to do if something isn't working.": "Der Wecker, der erst ausgeht, wenn deine Liegestütze gemacht sind. So holst du das Meiste heraus, und das hilft, wenn etwas nicht klappt.",
         "How do I turn off the alarm?": "Wie schalte ich den Wecker aus?",
@@ -909,6 +925,17 @@ extension Localization {
         "10 reps · half-depth pushups": "10 Wiederholungen · Liegestütze auf halber Tiefe",
         "20 reps · full lockout, deep bottom": "20 Wiederholungen · Arme oben ganz gestreckt, tief runter",
         "Please keep your message under %d characters.": "Bitte halte deine Nachricht unter %d Zeichen.",
+        // Bedtime pushups (calm alarm).
+        "%d bedtime pushups done": "%d Gute-Nacht-Liegestütze geschafft",
+        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "Ein sanfter Wecker zur Schlafenszeit: ein leiser Ton statt der Weck-Sirene, keine Vibration und ein paar leichte Wiederholungen vor dem Licht aus. Klingelt wie jeder Wecker – bei gesperrtem Telefon, stumm oder im Fokus.",
+        "A few easy reps and you're done for the day.": "Ein paar leichte Wiederholungen und der Tag ist geschafft.",
+        "A few easy reps, then lights out. Sleep well.": "Ein paar leichte Wiederholungen, dann Licht aus. Schlaf gut.",
+        "Bedtime pushups": "Gute-Nacht-Liegestütze",
+        "Bedtime pushups still on 🌙": "Gute-Nacht-Liegestütze stehen noch aus 🌙",
+        "Bedtime pushups · %@ · %d reps": "Gute-Nacht-Liegestütze · %@ · %d Wdh.",
+        "Time to wind down 🌙": "Zeit zum Runterkommen 🌙",
+        "Wind down 🌙": "Runterkommen 🌙",
+        "Wind-down done. Sleep well 🌙": "Runterkommen geschafft. Schlaf gut 🌙",
     ]
 }
 
@@ -935,8 +962,7 @@ extension Localization {
         "Add Alarm": "Novo alarme", "Edit Alarm": "Editar alarme",
         "Subscription": "Assinatura", "Wakeout Pro is active": "O Wakeout Pro está ativo",
         "Manage subscription": "Gerenciar assinatura", "Restore Purchases": "Restaurar compras",
-        "Reminders": "Lembretes", "Streak reminder (8pm)": "Lembrete de sequência (20h)",
-        "Bedtime reminder": "Lembrete de dormir", "Bedtime": "Hora de dormir",
+        "Reminders": "Lembretes", "Streak reminder (8pm)": "Lembrete de sequência (20h)", "Bedtime": "Hora de dormir",
         "Diagnostics": "Diagnóstico", "Alarm Diagnostics": "Diagnóstico de alarmes",
         "See exactly what's scheduled with iOS right now, and a log of every alarm event.": "Veja exatamente o que está agendado no iOS agora, além de um registro de cada evento de alarme.",
         "About": "Sobre", "Version": "Versão", "Support & FAQ": "Ajuda e FAQ",
@@ -1018,7 +1044,6 @@ extension Localization {
         "Hey! I'm your on-device coach 💪 Ask me anything: workouts, form, motivation, nutrition basics, or whatever's on your mind.": "Oi! Sou seu coach no aparelho 💪 Pergunte o que quiser, treinos, técnica, motivação, noções de nutrição ou o que estiver na sua cabeça.",
         "Sorry, I couldn't answer that one. Mind rephrasing?": "Desculpe, não consegui responder. Pode reformular?",
         "Keep your streak alive 🔥": "Mantenha sua sequência viva 🔥",
-        "Time to wind down 😴": "Hora de desacelerar 😴",
         "Time to move 💪": "Hora de se mexer 💪", "Do workout": "Fazer treino",
         "The alarm that only turns off once you've done your pushups. Here's how to get the most out of it, and what to do if something isn't working.": "O alarme que só desliga quando você faz suas flexões. Veja como aproveitar ao máximo, e o que fazer se algo não funcionar.",
         "How do I turn off the alarm?": "Como desligo o alarme?",
@@ -1151,6 +1176,17 @@ extension Localization {
         "10 reps · half-depth pushups": "10 repetições · flexões até meia profundidade",
         "20 reps · full lockout, deep bottom": "20 repetições · braços totalmente estendidos, descida profunda",
         "Please keep your message under %d characters.": "Por favor, mantenha sua mensagem com menos de %d caracteres.",
+        // Bedtime pushups (calm alarm).
+        "%d bedtime pushups done": "%d flexões de antes de dormir feitas",
+        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "Um alarme calmo na hora de dormir: um som suave em vez da sirene de acordar, sem vibração e algumas repetições fáceis antes de apagar a luz. Toca como qualquer alarme — celular bloqueado, no silencioso ou em um Foco.",
+        "A few easy reps and you're done for the day.": "Algumas repetições fáceis e o dia está encerrado.",
+        "A few easy reps, then lights out. Sleep well.": "Algumas repetições fáceis e depois luz apagada. Bom descanso.",
+        "Bedtime pushups": "Flexões antes de dormir",
+        "Bedtime pushups still on 🌙": "Flexões de antes de dormir ainda pendentes 🌙",
+        "Bedtime pushups · %@ · %d reps": "Flexões antes de dormir · %@ · %d repetições",
+        "Time to wind down 🌙": "Hora de desacelerar 🌙",
+        "Wind down 🌙": "Desacelere 🌙",
+        "Wind-down done. Sleep well 🌙": "Desaceleração concluída. Bom descanso 🌙",
     ]
 }
 
@@ -1177,8 +1213,7 @@ extension Localization {
         "Add Alarm": "添加闹钟", "Edit Alarm": "编辑闹钟",
         "Subscription": "订阅", "Wakeout Pro is active": "Wakeout Pro 已激活",
         "Manage subscription": "管理订阅", "Restore Purchases": "恢复购买",
-        "Reminders": "提醒", "Streak reminder (8pm)": "连续打卡提醒(晚8点)",
-        "Bedtime reminder": "就寝提醒", "Bedtime": "就寝时间",
+        "Reminders": "提醒", "Streak reminder (8pm)": "连续打卡提醒(晚8点)", "Bedtime": "就寝时间",
         "Diagnostics": "诊断", "Alarm Diagnostics": "闹钟诊断",
         "See exactly what's scheduled with iOS right now, and a log of every alarm event.": "查看 iOS 当前的闹钟安排,以及每个闹钟事件的日志。",
         "About": "关于", "Version": "版本", "Support & FAQ": "帮助与常见问题",
@@ -1260,7 +1295,6 @@ extension Localization {
         "Hey! I'm your on-device coach 💪 Ask me anything: workouts, form, motivation, nutrition basics, or whatever's on your mind.": "嗨!我是你的本地设备教练 💪 有什么都可以问我，训练、动作、动力、基础营养,或任何你想聊的。",
         "Sorry, I couldn't answer that one. Mind rephrasing?": "抱歉,这个我没能回答。换个说法试试?",
         "Keep your streak alive 🔥": "保持你的连续记录 🔥",
-        "Time to wind down 😴": "该放松休息了 😴",
         "Time to move 💪": "该动起来了 💪", "Do workout": "去锻炼",
         "The alarm that only turns off once you've done your pushups. Here's how to get the most out of it, and what to do if something isn't working.": "只有做完俯卧撑才会关闭的闹钟。这里介绍如何用好它,以及出问题时该怎么办。",
         "How do I turn off the alarm?": "怎么关闭闹钟?",
@@ -1393,6 +1427,17 @@ extension Localization {
         "10 reps · half-depth pushups": "10次 · 半幅俯卧撑",
         "20 reps · full lockout, deep bottom": "20次 · 顶部完全伸直,底部深降",
         "Please keep your message under %d characters.": "请将信息控制在 %d 个字符以内。",
+        // Bedtime pushups (calm alarm).
+        "%d bedtime pushups done": "完成 %d 个睡前俯卧撑",
+        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "睡前的轻柔闹钟:用柔和的音调代替起床警报,不震动,熄灯前做几个轻松的俯卧撑。和其他闹钟一样会响——锁屏、静音或专注模式下都能响。",
+        "A few easy reps and you're done for the day.": "做几个轻松的俯卧撑,今天就结束了。",
+        "A few easy reps, then lights out. Sleep well.": "做几个轻松的俯卧撑,然后熄灯。晚安。",
+        "Bedtime pushups": "睡前俯卧撑",
+        "Bedtime pushups still on 🌙": "睡前俯卧撑还没做完 🌙",
+        "Bedtime pushups · %@ · %d reps": "睡前俯卧撑 · %@ · %d 次",
+        "Time to wind down 🌙": "该放松了 🌙",
+        "Wind down 🌙": "放松一下 🌙",
+        "Wind-down done. Sleep well 🌙": "放松完成。晚安 🌙",
     ]
 }
 
@@ -1419,8 +1464,7 @@ extension Localization {
         "Add Alarm": "アラームを追加", "Edit Alarm": "アラームを編集",
         "Subscription": "サブスクリプション", "Wakeout Pro is active": "Wakeout Proは有効です",
         "Manage subscription": "サブスクリプションを管理", "Restore Purchases": "購入を復元",
-        "Reminders": "リマインダー", "Streak reminder (8pm)": "連続記録リマインダー(20時)",
-        "Bedtime reminder": "就寝リマインダー", "Bedtime": "就寝時刻",
+        "Reminders": "リマインダー", "Streak reminder (8pm)": "連続記録リマインダー(20時)", "Bedtime": "就寝時刻",
         "Diagnostics": "診断", "Alarm Diagnostics": "アラーム診断",
         "See exactly what's scheduled with iOS right now, and a log of every alarm event.": "iOSに現在登録されている予定と、すべてのアラームイベントのログを確認できます。",
         "About": "情報", "Version": "バージョン", "Support & FAQ": "サポートとFAQ",
@@ -1502,7 +1546,6 @@ extension Localization {
         "Hey! I'm your on-device coach 💪 Ask me anything: workouts, form, motivation, nutrition basics, or whatever's on your mind.": "やあ!端末上で動くあなたのコーチです 💪 何でも聞いてください、トレーニング、フォーム、モチベーション、栄養の基本、その他何でも。",
         "Sorry, I couldn't answer that one. Mind rephrasing?": "すみません、答えられませんでした。言い換えてもらえますか?",
         "Keep your streak alive 🔥": "連続記録をつなごう 🔥",
-        "Time to wind down 😴": "そろそろ休む時間 😴",
         "Time to move 💪": "動く時間だ 💪", "Do workout": "ワークアウトする",
         "The alarm that only turns off once you've done your pushups. Here's how to get the most out of it, and what to do if something isn't working.": "腕立てを終えるまで止まらないアラーム。活用のコツと、うまくいかないときの対処法を紹介します。",
         "How do I turn off the alarm?": "アラームはどうやって止める?",
@@ -1635,6 +1678,17 @@ extension Localization {
         "10 reps · half-depth pushups": "10回 · 半分の深さの腕立て",
         "20 reps · full lockout, deep bottom": "20回 · 上で腕を伸ばし切り、深く下げる",
         "Please keep your message under %d characters.": "メッセージは%d文字以内にしてください。",
+        // Bedtime pushups (calm alarm).
+        "%d bedtime pushups done": "就寝前の腕立て%d回完了",
+        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "就寝時のやさしいアラーム:起床用のサイレンの代わりに柔らかな音、バイブなし、消灯前に軽い腕立てを数回。ロック中・消音・集中モードでも他のアラームと同じように鳴ります。",
+        "A few easy reps and you're done for the day.": "軽い腕立てを数回で今日はおしまい。",
+        "A few easy reps, then lights out. Sleep well.": "軽い腕立てを数回、そして消灯。おやすみなさい。",
+        "Bedtime pushups": "就寝前の腕立て",
+        "Bedtime pushups still on 🌙": "就寝前の腕立てがまだです 🌙",
+        "Bedtime pushups · %@ · %d reps": "就寝前の腕立て · %@ · %d回",
+        "Time to wind down 🌙": "そろそろ休む時間 🌙",
+        "Wind down 🌙": "リラックス 🌙",
+        "Wind-down done. Sleep well 🌙": "クールダウン完了。おやすみなさい 🌙",
     ]
 }
 // MARK: - हिन्दी
@@ -1664,8 +1718,7 @@ extension Localization {
         // Settings
         "Subscription": "सदस्यता", "Wakeout Pro is active": "Wakeout Pro सक्रिय है",
         "Manage subscription": "सदस्यता प्रबंधित करें", "Restore Purchases": "खरीदारी पुनर्स्थापित करें",
-        "Reminders": "रिमाइंडर", "Streak reminder (8pm)": "स्ट्रीक रिमाइंडर (रात 8 बजे)",
-        "Bedtime reminder": "सोने का रिमाइंडर", "Bedtime": "सोने का समय",
+        "Reminders": "रिमाइंडर", "Streak reminder (8pm)": "स्ट्रीक रिमाइंडर (रात 8 बजे)", "Bedtime": "सोने का समय",
         "Diagnostics": "निदान", "Alarm Diagnostics": "अलार्म निदान",
         "See exactly what's scheduled with iOS right now, and a log of every alarm event.": "देखें कि iOS में अभी क्या-क्या शेड्यूल है, और हर अलार्म घटना का लॉग।",
         "About": "जानकारी", "Version": "संस्करण", "Support & FAQ": "सहायता और सवाल-जवाब",
@@ -1756,7 +1809,6 @@ extension Localization {
         "Sorry, I couldn't answer that one. Mind rephrasing?": "माफ़ करें, इसका जवाब नहीं दे पाया। ज़रा दूसरे शब्दों में पूछेंगे?",
         // Notifications + system alert
         "Keep your streak alive 🔥": "अपनी स्ट्रीक ज़िंदा रखें 🔥",
-        "Time to wind down 😴": "अब आराम का समय 😴",
         "Time to move 💪": "उठने का समय 💪", "Do workout": "वर्कआउट करें",
         // Support FAQ
         "The alarm that only turns off once you've done your pushups. Here's how to get the most out of it, and what to do if something isn't working.": "वह अलार्म जो तभी बंद होता है जब आप अपने पुशअप पूरे कर लेते हैं। इसका पूरा फ़ायदा कैसे उठाएँ, और कुछ काम न करे तो क्या करें, यह रहा।",
@@ -1892,5 +1944,16 @@ extension Localization {
         "10 reps · half-depth pushups": "10 रेप्स · आधी गहराई के पुशअप",
         "20 reps · full lockout, deep bottom": "20 रेप्स · ऊपर पूरी तरह सीधी बाँहें, नीचे गहराई तक",
         "Please keep your message under %d characters.": "कृपया अपना संदेश %d अक्षरों से कम रखें।",
+        // Bedtime pushups (calm alarm).
+        "%d bedtime pushups done": "सोने से पहले %d पुशअप पूरे",
+        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "सोने के समय एक शांत अलार्म: जगाने वाले सायरन की जगह एक मुलायम धुन, बिना कंपन, और लाइट बंद करने से पहले कुछ आसान रेप्स। किसी भी अलार्म की तरह बजता है — फ़ोन लॉक, साइलेंट या फ़ोकस में भी।",
+        "A few easy reps and you're done for the day.": "कुछ आसान रेप्स और आज का दिन पूरा।",
+        "A few easy reps, then lights out. Sleep well.": "कुछ आसान रेप्स, फिर लाइट बंद। अच्छी नींद लें।",
+        "Bedtime pushups": "सोने से पहले पुशअप",
+        "Bedtime pushups still on 🌙": "सोने से पहले के पुशअप अभी बाकी हैं 🌙",
+        "Bedtime pushups · %@ · %d reps": "सोने से पहले पुशअप · %@ · %d रेप्स",
+        "Time to wind down 🌙": "आराम का समय 🌙",
+        "Wind down 🌙": "आराम करें 🌙",
+        "Wind-down done. Sleep well 🌙": "आराम पूरा। अच्छी नींद लें 🌙",
     ]
 }

@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage(AppSettings.bedtimeEnabled) private var bedtimeEnabled = false
     @AppStorage(AppSettings.bedtimeHour) private var bedtimeHour = 22
     @AppStorage(AppSettings.bedtimeMinute) private var bedtimeMinute = 30
+    @AppStorage(AppSettings.bedtimeReps) private var bedtimeReps = 5
     @AppStorage(AppSettings.streakNudgeEnabled) private var streakNudgeEnabled = true
 
     @State private var showingPaywall = false
@@ -25,6 +26,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 proSection
+                bedtimeSection
                 remindersSection
                 diagnosticsSection
                 aboutSection
@@ -44,13 +46,16 @@ struct SettingsView: View {
             // Re-apply schedule when any reminder setting changes. Turning a
             // reminder ON is the in-context moment to ask for notification
             // permission (if the system hasn't asked yet).
+            // Bedtime is a real (calm) alarm, so it needs the alarm permission
+            // like any other — `refreshPermission` prompts if it never has.
             .onChange(of: bedtimeEnabled) { _, on in
                 engine.applySettings()
-                if on { Task { await ensureNotificationAccess() } }
+                if on { Task { await engine.refreshPermission() } }
             }
             // One reschedule per wheel change, not one per component — the
             // picker's binding writes hour then minute back to back.
             .onChange(of: bedtimeHour * 60 + bedtimeMinute) { _, _ in engine.applySettings() }
+            .onChange(of: bedtimeReps) { _, _ in engine.applySettings() }
             .onChange(of: streakNudgeEnabled) { _, on in
                 engine.applySettings()
                 if on { Task { await ensureNotificationAccess() } }
@@ -90,18 +95,28 @@ struct SettingsView: View {
         }
     }
 
-    private var remindersSection: some View {
+    private var bedtimeSection: some View {
         Section {
-            Toggle(L("Streak reminder (8pm)"), isOn: $streakNudgeEnabled)
-                .tint(Theme.accent)
-            Toggle(L("Bedtime reminder"), isOn: $bedtimeEnabled)
+            Toggle(L("Bedtime pushups"), isOn: $bedtimeEnabled)
                 .tint(Theme.accent)
             if bedtimeEnabled {
                 DatePicker(L("Bedtime"),
                            selection: bedtimeBinding,
                            displayedComponents: .hourAndMinute)
-                .environment(\.locale, AppLanguage.current.locale)
+                Stepper(L("Reps: %d", bedtimeReps), value: $bedtimeReps, in: 1...30)
+                    .monospacedDigit()
             }
+        } header: {
+            Text(L("Bedtime")).techLabel()
+        } footer: {
+            Text(L("A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus."))
+        }
+    }
+
+    private var remindersSection: some View {
+        Section {
+            Toggle(L("Streak reminder (8pm)"), isOn: $streakNudgeEnabled)
+                .tint(Theme.accent)
             if remindersWantNotifications && notificationsDenied {
                 Button {
                     PermissionsChecker.openSettings()
@@ -120,9 +135,7 @@ struct SettingsView: View {
         }
     }
 
-    private var remindersWantNotifications: Bool {
-        streakNudgeEnabled || bedtimeEnabled
-    }
+    private var remindersWantNotifications: Bool { streakNudgeEnabled }
 
     /// Refresh the denied flag from the system.
     private func refreshNotificationStatus() async {
