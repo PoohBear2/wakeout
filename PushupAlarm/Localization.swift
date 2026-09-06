@@ -425,7 +425,7 @@ extension Localization {
         "Please keep your message under %d characters.": "Por favor, limita tu mensaje a %d caracteres.",
         // Bedtime pushups (calm alarm).
         "%d bedtime pushups done": "%d flexiones de antes de dormir hechas",
-        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "Una alarma tranquila a la hora de dormir: un tono suave en lugar de la sirena de despertar, sin vibración y unas pocas repeticiones fáciles antes de apagar la luz. Suena como cualquier alarma: con el teléfono bloqueado, en silencio o en un modo de concentración.",
+        "A soft chime, a few easy reps, then lights out.": "Un timbre suave, unas pocas repeticiones fáciles y a dormir.",
         "A few easy reps and you're done for the day.": "Unas pocas repeticiones fáciles y terminas el día.",
         "A few easy reps, then lights out. Sleep well.": "Unas pocas repeticiones fáciles y luego a dormir. Que descanses.",
         "Bedtime pushups": "Flexiones antes de dormir",
@@ -434,6 +434,7 @@ extension Localization {
         "Time to wind down 🌙": "Hora de relajarse 🌙",
         "Wind down 🌙": "Relájate 🌙",
         "Wind-down done. Sleep well 🌙": "Relajación completada. Que descanses 🌙",
+        "Set Bedtime Pushups!": "¡Programa tus flexiones antes de dormir!",
     ]
 }
 
@@ -676,7 +677,7 @@ extension Localization {
         "Please keep your message under %d characters.": "Merci de limiter votre message à %d caractères.",
         // Bedtime pushups (calm alarm).
         "%d bedtime pushups done": "%d pompes du coucher faites",
-        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "Une alarme douce au coucher : un son calme au lieu de la sirène du réveil, sans vibration, et quelques répétitions faciles avant d’éteindre. Sonne comme toute alarme — téléphone verrouillé, en silencieux ou en mode Concentration.",
+        "A soft chime, a few easy reps, then lights out.": "Un carillon doux, quelques répétitions faciles, puis extinction des feux.",
         "A few easy reps and you're done for the day.": "Quelques répétitions faciles et la journée est finie.",
         "A few easy reps, then lights out. Sleep well.": "Quelques répétitions faciles, puis extinction des feux. Bonne nuit.",
         "Bedtime pushups": "Pompes du coucher",
@@ -685,6 +686,7 @@ extension Localization {
         "Time to wind down 🌙": "C’est l’heure de se détendre 🌙",
         "Wind down 🌙": "Détends-toi 🌙",
         "Wind-down done. Sleep well 🌙": "Détente terminée. Bonne nuit 🌙",
+        "Set Bedtime Pushups!": "Programmez vos pompes du coucher !",
     ]
 }
 
@@ -927,7 +929,7 @@ extension Localization {
         "Please keep your message under %d characters.": "Bitte halte deine Nachricht unter %d Zeichen.",
         // Bedtime pushups (calm alarm).
         "%d bedtime pushups done": "%d Gute-Nacht-Liegestütze geschafft",
-        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "Ein sanfter Wecker zur Schlafenszeit: ein leiser Ton statt der Weck-Sirene, keine Vibration und ein paar leichte Wiederholungen vor dem Licht aus. Klingelt wie jeder Wecker – bei gesperrtem Telefon, stumm oder im Fokus.",
+        "A soft chime, a few easy reps, then lights out.": "Ein sanfter Klang, ein paar leichte Wiederholungen, dann Licht aus.",
         "A few easy reps and you're done for the day.": "Ein paar leichte Wiederholungen und der Tag ist geschafft.",
         "A few easy reps, then lights out. Sleep well.": "Ein paar leichte Wiederholungen, dann Licht aus. Schlaf gut.",
         "Bedtime pushups": "Gute-Nacht-Liegestütze",
@@ -936,6 +938,7 @@ extension Localization {
         "Time to wind down 🌙": "Zeit zum Runterkommen 🌙",
         "Wind down 🌙": "Runterkommen 🌙",
         "Wind-down done. Sleep well 🌙": "Runterkommen geschafft. Schlaf gut 🌙",
+        "Set Bedtime Pushups!": "Gute-Nacht-Liegestütze einrichten!",
     ]
 }
 
@@ -1178,7 +1181,7 @@ extension Localization {
         "Please keep your message under %d characters.": "Por favor, mantenha sua mensagem com menos de %d caracteres.",
         // Bedtime pushups (calm alarm).
         "%d bedtime pushups done": "%d flexões de antes de dormir feitas",
-        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "Um alarme calmo na hora de dormir: um som suave em vez da sirene de acordar, sem vibração e algumas repetições fáceis antes de apagar a luz. Toca como qualquer alarme — celular bloqueado, no silencioso ou em um Foco.",
+        "A soft chime, a few easy reps, then lights out.": "Um toque suave, algumas repetições fáceis e luz apagada.",
         "A few easy reps and you're done for the day.": "Algumas repetições fáceis e o dia está encerrado.",
         "A few easy reps, then lights out. Sleep well.": "Algumas repetições fáceis e depois luz apagada. Bom descanso.",
         "Bedtime pushups": "Flexões antes de dormir",
@@ -1187,6 +1190,7 @@ extension Localization {
         "Time to wind down 🌙": "Hora de desacelerar 🌙",
         "Wind down 🌙": "Desacelere 🌙",
         "Wind-down done. Sleep well 🌙": "Desaceleração concluída. Bom descanso 🌙",
+        "Set Bedtime Pushups!": "Configure suas flexões antes de dormir!",
     ]
 }
 
@@ -1429,7 +1433,7 @@ extension Localization {
         "Please keep your message under %d characters.": "请将信息控制在 %d 个字符以内。",
         // Bedtime pushups (calm alarm).
         "%d bedtime pushups done": "完成 %d 个睡前俯卧撑",
-        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "睡前的轻柔闹钟:用柔和的音调代替起床警报,不震动,熄灯前做几个轻松的俯卧撑。和其他闹钟一样会响——锁屏、静音或专注模式下都能响。",
+        "A soft chime, a few easy reps, then lights out.": "一声轻柔的铃音,几个轻松的俯卧撑,然后熄灯。",
         "A few easy reps and you're done for the day.": "做几个轻松的俯卧撑,今天就结束了。",
         "A few easy reps, then lights out. Sleep well.": "做几个轻松的俯卧撑,然后熄灯。晚安。",
         "Bedtime pushups": "睡前俯卧撑",
@@ -1438,6 +1442,7 @@ extension Localization {
         "Time to wind down 🌙": "该放松了 🌙",
         "Wind down 🌙": "放松一下 🌙",
         "Wind-down done. Sleep well 🌙": "放松完成。晚安 🌙",
+        "Set Bedtime Pushups!": "设置睡前俯卧撑!",
     ]
 }
 
@@ -1680,7 +1685,7 @@ extension Localization {
         "Please keep your message under %d characters.": "メッセージは%d文字以内にしてください。",
         // Bedtime pushups (calm alarm).
         "%d bedtime pushups done": "就寝前の腕立て%d回完了",
-        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "就寝時のやさしいアラーム:起床用のサイレンの代わりに柔らかな音、バイブなし、消灯前に軽い腕立てを数回。ロック中・消音・集中モードでも他のアラームと同じように鳴ります。",
+        "A soft chime, a few easy reps, then lights out.": "やさしいチャイム、軽い腕立てを数回、そして消灯。",
         "A few easy reps and you're done for the day.": "軽い腕立てを数回で今日はおしまい。",
         "A few easy reps, then lights out. Sleep well.": "軽い腕立てを数回、そして消灯。おやすみなさい。",
         "Bedtime pushups": "就寝前の腕立て",
@@ -1689,6 +1694,7 @@ extension Localization {
         "Time to wind down 🌙": "そろそろ休む時間 🌙",
         "Wind down 🌙": "リラックス 🌙",
         "Wind-down done. Sleep well 🌙": "クールダウン完了。おやすみなさい 🌙",
+        "Set Bedtime Pushups!": "就寝前の腕立てを設定しよう!",
     ]
 }
 // MARK: - हिन्दी
@@ -1946,7 +1952,7 @@ extension Localization {
         "Please keep your message under %d characters.": "कृपया अपना संदेश %d अक्षरों से कम रखें।",
         // Bedtime pushups (calm alarm).
         "%d bedtime pushups done": "सोने से पहले %d पुशअप पूरे",
-        "A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus.": "सोने के समय एक शांत अलार्म: जगाने वाले सायरन की जगह एक मुलायम धुन, बिना कंपन, और लाइट बंद करने से पहले कुछ आसान रेप्स। किसी भी अलार्म की तरह बजता है — फ़ोन लॉक, साइलेंट या फ़ोकस में भी।",
+        "A soft chime, a few easy reps, then lights out.": "एक मुलायम धुन, कुछ आसान रेप्स, फिर लाइट बंद।",
         "A few easy reps and you're done for the day.": "कुछ आसान रेप्स और आज का दिन पूरा।",
         "A few easy reps, then lights out. Sleep well.": "कुछ आसान रेप्स, फिर लाइट बंद। अच्छी नींद लें।",
         "Bedtime pushups": "सोने से पहले पुशअप",
@@ -1955,5 +1961,6 @@ extension Localization {
         "Time to wind down 🌙": "आराम का समय 🌙",
         "Wind down 🌙": "आराम करें 🌙",
         "Wind-down done. Sleep well 🌙": "आराम पूरा। अच्छी नींद लें 🌙",
+        "Set Bedtime Pushups!": "सोने से पहले के पुशअप सेट करें!",
     ]
 }

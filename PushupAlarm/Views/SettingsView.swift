@@ -109,7 +109,7 @@ struct SettingsView: View {
         } header: {
             Text(L("Bedtime")).techLabel()
         } footer: {
-            Text(L("A calm alarm at bedtime: a soft tone instead of the wake-up siren, no vibration, and a few easy reps before lights out. Rings like any alarm — phone locked, silent, or in a Focus."))
+            Text(L("A soft chime, a few easy reps, then lights out."))
         }
     }
 

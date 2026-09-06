@@ -86,9 +86,7 @@ struct ContentView: View {
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
-                if let bedtime = store.bedtimeAlarm {
-                    bedtimeRow(bedtime)
-                }
+                bedtimeRow(store.bedtimeAlarm)
             }
             .background(AppBackdrop())
             .navigationTitle("")
@@ -354,14 +352,17 @@ struct ContentView: View {
 
     /// The bedtime alarm lives in Settings; this quiet strip just shows it's
     /// on and opens Settings to change it.
-    private func bedtimeRow(_ alarm: Alarm) -> some View {
+    /// Always shown: the current bedtime when it's on, an invitation when
+    /// it's off.
+    private func bedtimeRow(_ alarm: Alarm?) -> some View {
         Button { showingSettings = true } label: {
             HStack(spacing: 10) {
-                Image(systemName: "moon.stars.fill")
+                Image(systemName: alarm == nil ? "moon.stars" : "moon.stars.fill")
                     .foregroundStyle(Theme.violet)
-                Text(L("Bedtime pushups · %@ · %d reps", alarm.displayTime, alarm.pushupCount))
+                Text(alarm.map { L("Bedtime pushups · %@ · %d reps", $0.displayTime, $0.pushupCount) }
+                     ?? L("Set Bedtime Pushups!"))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(alarm == nil ? .primary : .secondary)
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
