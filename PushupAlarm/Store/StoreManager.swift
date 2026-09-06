@@ -1,7 +1,7 @@
 import Foundation
 import StoreKit
 import Combine
-import SwiftUI
+import SwiftUI   // for the shared `storeErrorAlert` modifier below
 
 /// Handles all in-app purchases with StoreKit 2 (Milestone 6).
 ///
@@ -11,7 +11,7 @@ import SwiftUI
 /// A user is Pro if they own the lifetime OR have an active subscription.
 ///
 /// StoreKit is the source of truth: `isPro` is derived from
-/// `Transaction.currentEntitlements`, and a background listener keeps it fresh
+/// `StoreKit.Transaction.currentEntitlements`, and a background listener keeps it fresh
 /// (renewals, refunds, Ask-to-Buy approvals, purchases on other devices).
 ///
 /// This type also owns the app's **gating rules** so there's one place to change
@@ -140,17 +140,17 @@ final class StoreManager: ObservableObject {
 
     /// Recompute `isPro`.
     ///
-    /// `Transaction.currentEntitlements` is the primary source. It has been
+    /// `StoreKit.Transaction.currentEntitlements` is the primary source. It has been
     /// seen returning NOTHING under Xcode's local StoreKit testing on a
     /// physical device even though verified, unrevoked, unexpired purchases
     /// exist — so when it comes back empty we fall back to
-    /// `Transaction.latest(for:)` per product and apply the same rules
+    /// `StoreKit.Transaction.latest(for:)` per product and apply the same rules
     /// (verified, our product, not revoked, not expired).
     func refreshEntitlements() async {
         var active = false
         var subscribed = false
         var seen = 0   // diagnostics only
-        for await result in Transaction.currentEntitlements {
+        for await result in StoreKit.Transaction.currentEntitlements {
             seen += 1
             switch result {
             case .verified(let transaction):
@@ -180,7 +180,7 @@ final class StoreManager: ObservableObject {
         // builds, where `currentEntitlements` is authoritative.
         if !active {
             for id in ProductID.all {
-                guard let result = await Transaction.latest(for: id) else { continue }
+                guard let result = await StoreKit.Transaction.latest(for: id) else { continue }
                 switch result {
                 case .verified(let t):
                     let ok = Self.grantsPro(t)
@@ -193,7 +193,7 @@ final class StoreManager: ObservableObject {
                     print("StoreManager: latest(\(id)) UNVERIFIED — \(error)")
                 }
             }
-            if active { print("StoreManager: isPro granted via Transaction.latest fallback") }
+            if active { print("StoreManager: isPro granted via StoreKit.Transaction.latest fallback") }
         }
         #endif
 
@@ -203,7 +203,7 @@ final class StoreManager: ObservableObject {
 
     /// The ownership rule shared by both paths: one of our products, not
     /// refunded, and (for the subscription) not past its expiry.
-    nonisolated private static func grantsPro(_ t: Transaction) -> Bool {
+    nonisolated private static func grantsPro(_ t: StoreKit.Transaction) -> Bool {
         guard ProductID.all.contains(t.productID), t.revocationDate == nil else { return false }
         if let expires = t.expirationDate, expires <= Date() { return false }
         return true
@@ -214,7 +214,7 @@ final class StoreManager: ObservableObject {
     /// tasks can be deferred for a long time on a busy device.
     private func observeTransactionUpdates() -> Task<Void, Never> {
         Task(priority: .utility) { [weak self] in
-            for await update in Transaction.updates {
+            for await update in StoreKit.Transaction.updates {
                 guard let self else { continue }
                 if let transaction = try? self.checkVerified(update) {
                     await transaction.finish()
