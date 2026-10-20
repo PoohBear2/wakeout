@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		53746DD9302CCBB900AA4B5C /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 53746DD8302CCBB900AA4B5C /* WidgetKit.framework */; };
 		53746DDB302CCBB900AA4B5C /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 53746DDA302CCBB900AA4B5C /* SwiftUI.framework */; };
+		5A000000000000000000F005 /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = 5A000000000000000000F003 /* FirebaseAnalytics */; };
+		5A000000000000000000F006 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = 5A000000000000000000F004 /* RevenueCat */; };
 		53746DE8302CCBBA00AA4B5C /* PushupWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 53746DD6302CCBB900AA4B5C /* PushupWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -72,6 +74,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				5A000000000000000000F005 /* FirebaseAnalytics in Frameworks */,
+				5A000000000000000000F006 /* RevenueCat in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -138,6 +142,10 @@
 				0A0000000000000000000004 /* PushupAlarm */,
 			);
 			name = PushupAlarm;
+			packageProductDependencies = (
+				5A000000000000000000F003 /* FirebaseAnalytics */,
+				5A000000000000000000F004 /* RevenueCat */,
+			);
 			productName = PushupAlarm;
 			productReference = 0A0000000000000000000006 /* PushupAlarm.app */;
 			productType = "com.apple.product-type.application";
@@ -191,6 +199,10 @@
 				Base,
 			);
 			mainGroup = 0A0000000000000000000002;
+			packageReferences = (
+				5A000000000000000000F001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+				5A000000000000000000F002 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */,
+			);
 			productRefGroup = 0A0000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -508,6 +520,38 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		5A000000000000000000F001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/firebase/firebase-ios-sdk";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 12.0.0;
+			};
+		};
+		5A000000000000000000F002 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/RevenueCat/purchases-ios-spm";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 5.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5A000000000000000000F003 /* FirebaseAnalytics */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A000000000000000000F001 /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
+			productName = FirebaseAnalytics;
+		};
+		5A000000000000000000F004 /* RevenueCat */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5A000000000000000000F002 /* XCRemoteSwiftPackageReference "purchases-ios-spm" */;
+			productName = RevenueCat;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 0A0000000000000000000001 /* Project object */;
 }
