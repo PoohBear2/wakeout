@@ -1,0 +1,128 @@
+import Foundation
+#if canImport(FirebaseCore)
+import FirebaseCore
+#endif
+#if canImport(FirebaseAnalytics)
+import FirebaseAnalytics
+#endif
+#if canImport(RevenueCat)
+import RevenueCat
+#endif
+
+/// The conversion funnel, instrumented (Milestone 13).
+///
+/// Five numbers decide whether Wakeout makes money:
+///   install → finished onboarding → first alarm completed → saw paywall → paid
+/// plus D1/D7 retention (did they come back?). This type is the ONE place
+/// those events are logged, so call sites stay one-liners and the backend
+/// can change without touching them.
+///
+/// Backends (both free at this scale, both optional — see ANALYTICS_SETUP.md):
+///   • **Firebase Analytics** — funnel events, D1/D7 retention, cohorts.
+///   • **RevenueCat** (observer mode) — trial starts, trial→paid conversion,
+///     churn, MRR. StoreKit 2 stays the purchase path; RevenueCat only
+///     watches transactions, so nothing in `StoreManager` changes.
+///
+/// Until the packages are added in Xcode (File ▸ Add Package Dependencies…)
+/// every `#if canImport` block compiles out and events only hit the console
+/// in DEBUG. Add the packages + keys and the same calls light up.
+enum Analytics {
+
+    // MARK: - Keys (fill in from the dashboards; see ANALYTICS_SETUP.md)
+
+    /// RevenueCat ▸ Project ▸ API keys ▸ Apple App Store public key ("appl_…").
+    /// Leave empty to skip RevenueCat entirely.
+    static let revenueCatAPIKey = ""
+
+    // MARK: - Events
+
+    enum Event: String {
+        /// App launched into the foreground (D1/D7 come from Firebase's own
+        /// `first_open` / `session_start`; this is the explicit funnel step).
+        case appOpen            = "app_open"
+        case onboardingDone     = "onboarding_completed"
+        case firstAlarmSet      = "first_alarm_set"
+        case alarmRang          = "alarm_rang"
+        case firstAlarmDone     = "first_alarm_completed"
+        case alarmDone          = "alarm_completed"
+        case paywallSeen        = "paywall_seen"
+        case paywallDismissed   = "paywall_dismissed"
+        case trialStarted       = "trial_started"
+        case purchased          = "purchase_completed"
+        case restored           = "purchase_restored"
+        case freeAlarmSpent     = "free_alarm_spent"
+        case ratingPromptShown  = "rating_prompt_shown"
+    }
+
+    /// Call once at launch, before the first event.
+    @MainActor
+    static func configure() {
+        #if canImport(FirebaseCore)
+        // Needs GoogleService-Info.plist in the app target; without it
+        // FirebaseApp.configure() logs an error and does nothing.
+        if Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist") != nil {
+            FirebaseApp.configure()
+        }
+        #endif
+
+        #if canImport(RevenueCat)
+        if !revenueCatAPIKey.isEmpty {
+            Purchases.logLevel = .warn
+            // Observer mode: the app keeps making purchases with StoreKit 2;
+            // RevenueCat just records them for its charts.
+            Purchases.configure(with: .builder(withAPIKey: revenueCatAPIKey)
+                .with(purchasesAreCompletedBy: .myApp, storeKitVersion: .storeKit2)
+                .build())
+        }
+        #endif
+
+        markInstallDateIfNeeded()
+    }
+
+    /// Log a funnel event with optional parameters.
+    static func log(_ event: Event, _ params: [String: Any] = [:]) {
+        var p = params
+        p["days_since_install"] = daysSinceInstall
+        #if canImport(FirebaseAnalytics)
+        FirebaseAnalytics.Analytics.logEvent(event.rawValue, parameters: p)
+        #endif
+        #if DEBUG
+        print("📊 \(event.rawValue) \(p)")
+        #endif
+    }
+
+    /// Log an event the first time it ever happens on this install (the
+    /// "first_*" funnel steps). Returns true if it was logged.
+    @discardableResult
+    static func logOnce(_ event: Event, _ params: [String: Any] = [:]) -> Bool {
+        let key = "analytics.once." + event.rawValue
+        guard !UserDefaults.standard.bool(forKey: key) else { return false }
+        UserDefaults.standard.set(true, forKey: key)
+        log(event, params)
+        return true
+    }
+
+    /// Subscription state for RevenueCat's charts (observer mode syncs the
+    /// transactions itself; this only labels the user as Pro/free in
+    /// Firebase so retention can be split by tier).
+    static func setIsPro(_ isPro: Bool) {
+        #if canImport(FirebaseAnalytics)
+        FirebaseAnalytics.Analytics.setUserProperty(isPro ? "pro" : "free", forName: "tier")
+        #endif
+    }
+
+    // MARK: - Install date (for days_since_install on every event)
+
+    private static let installDateKey = "analytics.installDate"
+
+    private static func markInstallDateIfNeeded() {
+        if UserDefaults.standard.object(forKey: installDateKey) == nil {
+            UserDefaults.standard.set(Date(), forKey: installDateKey)
+        }
+    }
+
+    static var daysSinceInstall: Int {
+        guard let d = UserDefaults.standard.object(forKey: installDateKey) as? Date else { return 0 }
+        return Calendar.current.dateComponents([.day], from: d, to: Date()).day ?? 0
+    }
+}

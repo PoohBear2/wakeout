@@ -65,6 +65,7 @@ struct FormTile: View {
             }
     }
 
+
     /// Same shape as the two motivation tiles above it: the coach's energy
     /// orb as the icon, then the feedback in the bold value style.
     private func tile(value: String) -> some View {

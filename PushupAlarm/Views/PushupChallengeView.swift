@@ -19,6 +19,10 @@ import SwiftUI
 ///
 /// On the real alarm (`showsClose: false`) there is no close and no reset — the
 /// only ways out are finishing the reps or the delayed emergency exit.
+///
+/// Free workout (`isFreeWorkout: true`, from the alarm list's workout
+/// button): no target — the counter just counts up, a Finish button appears
+/// after the first rep, and progress is kept if the app is backgrounded.
 struct PushupChallengeView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -36,6 +40,16 @@ struct PushupChallengeView: View {
     var onFormReport: ((FormReport) -> Void)?
     /// If set, a delayed "I can't do this right now" exit appears (breaks streak).
     var onEmergencyExit: (() -> Void)?
+    /// Open-ended practice session: no rep target, user decides when to stop.
+    var isFreeWorkout: Bool = false
+    /// Free workout ended via Finish (or close) — called with the rep count,
+    /// after the form report has been delivered.
+    var onFreeWorkoutFinished: ((Int) -> Void)?
+
+    /// Effectively unreachable target so the detector never "finishes" a
+    /// free workout on its own.
+    private static let openEndedTarget = 10_000
+    @State private var freeWorkoutEnded = false
 
     /// Seconds before the emergency exit appears.
     private let emergencyAppearsAfter: TimeInterval = 60
@@ -66,7 +80,8 @@ struct PushupChallengeView: View {
             .ignoresSafeArea()
         }
         .onAppear {
-            detector.configure(targetReps: targetReps, difficulty: difficulty, exercise: exercise)
+            detector.configure(targetReps: isFreeWorkout ? Self.openEndedTarget : targetReps,
+                               difficulty: difficulty, exercise: exercise)
             detector.start()
         }
         .onDisappear {
@@ -100,7 +115,9 @@ struct PushupChallengeView: View {
                 detector.start()
             } else if phase == .background {
                 detector.stop()
-                if !detector.isFinished { detector.reset() }
+                // Alarm: backgrounding forfeits progress (no cheating).
+                // Free workout: keep the reps — nothing to cheat.
+                if !detector.isFinished && !isFreeWorkout { detector.reset() }
             }
         }
     }
@@ -132,7 +149,11 @@ struct PushupChallengeView: View {
 
             ZStack {
                 if showsClose {
-                    Button { dismiss() } label: {
+                    Button {
+                        // Free workout: never throw away counted reps —
+                        // closing with reps done saves them like Finish.
+                        if isFreeWorkout { finishFreeWorkout() } else { dismiss() }
+                    } label: {
                         Image(systemName: "xmark")
                             .font(.headline)
                             .padding(12)
@@ -152,6 +173,10 @@ struct PushupChallengeView: View {
                            alignment: .bottom)
 
                 emergencyButton
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .bottomTrailing)
+
+                finishButton
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: .bottomTrailing)
             }
@@ -307,9 +332,41 @@ struct PushupChallengeView: View {
         .transition(.opacity)
     }
 
-    /// Rep counter — a single line ("3 / 20"), top-center of the HUD.
+    /// Free workout: ends the session once at least one rep is counted.
+    @ViewBuilder
+    private var finishButton: some View {
+        if isFreeWorkout, detector.repCount > 0 {
+            Button { finishFreeWorkout() } label: {
+                Label(L("Finish"), systemImage: "checkmark")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .padding(.horizontal, 20).padding(.vertical, 12)
+                    .background(Theme.gradient, in: Capsule())
+                    .foregroundStyle(.white)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .transition(.opacity)
+        }
+    }
+
+    /// End a free workout: hand the coach the form report, then report the
+    /// rep count. With no reps, just close.
+    private func finishFreeWorkout() {
+        guard !freeWorkoutEnded else { return }
+        freeWorkoutEnded = true
+        let reps = detector.repCount
+        guard reps > 0 else { dismiss(); return }
+        detector.stop()
+        deliverFormReport()
+        onFreeWorkoutFinished?(reps)
+    }
+
+    /// Rep counter — a single line ("3 / 20"), top-center of the HUD. In a
+    /// free workout there's no target, so it's just the count.
     private var counter: some View {
-        Text("\(detector.repCount) / \(detector.targetReps)")
+        Text(isFreeWorkout ? "\(detector.repCount)"
+                           : "\(detector.repCount) / \(detector.targetReps)")
             .font(.system(size: 64, weight: .heavy))
             .monospacedDigit()
             .tracking(-1)
@@ -322,22 +379,25 @@ struct PushupChallengeView: View {
     /// when they're not. Informational only — mid-rep dropouts are tolerated
     /// (only the two endpoint positions are judged; see `PushupDetector`),
     /// but the user should be able to see at a glance whether they're framed.
+    /// Phone movement takes priority: while the phone moves nothing counts.
     private var elbowIndicator: some View {
-        HStack(spacing: 8) {
-            Image(systemName: detector.elbowsVisible
-                  ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-            Text(detector.elbowsVisible ? L("Elbows in view") : L("Show both elbows"))
+        let ok = detector.phoneSteady && detector.elbowsVisible
+        return HStack(spacing: 8) {
+            Image(systemName: !detector.phoneSteady ? "iphone.radiowaves.left.and.right"
+                  : ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+            Text(!detector.phoneSteady ? L("Keep the phone still")
+                 : ok ? L("Elbows in view") : L("Show both elbows"))
         }
         .font(.headline)
         .foregroundStyle(.white)
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(
-            Capsule().fill(detector.elbowsVisible
-                           ? Color.green.opacity(0.85) : Color.red.opacity(0.9))
+            Capsule().fill(ok ? Color.green.opacity(0.85) : Color.red.opacity(0.9))
         )
         .shadow(radius: 6)
-        .animation(.easeInOut(duration: 0.15), value: detector.elbowsVisible)
+        .animation(.easeInOut(duration: 0.15), value: ok)
+        .animation(.easeInOut(duration: 0.15), value: detector.phoneSteady)
     }
 
     /// Analyze whatever reps were measured and hand the report up.

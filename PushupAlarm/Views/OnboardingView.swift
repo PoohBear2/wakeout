@@ -8,21 +8,23 @@ import UserNotifications
 /// looping top → bottom → top with the real rep sounds, so the user hears
 /// the ding at the bottom and the check-off at the top before their first
 /// alarm — then ONE PERMISSION PER PAGE: a big emoji, one line of "why",
-/// and a single Allow button that shows the system prompt and moves on
+/// and a single neutral Continue button that shows the system prompt and moves on
 /// (declining never blocks the app; features re-explain themselves in
 /// context at the moment of use). Order: ⏰ alarms → 📷 camera → 🔔
-/// notifications. Sets a persisted "seen" flag so it only shows once.
+/// notifications. Between the demo and the permissions, one page states the
+/// deal: the first alarm is free, Pro (with a trial) after that. Sets a
+/// persisted "seen" flag so it only shows once.
 struct OnboardingView: View {
     /// Called when onboarding finishes (permissions handled).
     var onDone: () -> Void
 
     /// The pages, in order. Raw values double as the TabView tags.
     private enum Page: Int {
-        case alarmIntro = 0, pushupIntro, demo, alarms, camera, notifications
+        case alarmIntro = 0, pushupIntro, demo, freeAlarm, alarms, camera, notifications
     }
 
     @State private var page = Page.alarmIntro.rawValue
-    /// Debounces the Allow button while a system prompt is up.
+    /// Debounces the Continue button while a system prompt is up.
     @State private var requesting = false
     private let demoPage = Page.demo.rawValue
     private let lastPage = Page.notifications.rawValue
@@ -52,6 +54,14 @@ struct OnboardingView: View {
                 // The live demo — loops only while this page is on screen.
                 OnboardingDemoPage(active: page == demoPage)
                     .tag(Page.demo.rawValue)
+
+                // The deal, stated up front, so the paywall after the first
+                // alarm is expected rather than a bait-and-switch.
+                OnboardingPage(
+                    emoji: "🎁",
+                    title: L("Your first %d alarms are free", StoreManager.freeAlarmLimit),
+                    message: L("Set an alarm and feel it work for %d mornings. After that, Wakeout Pro unlocks unlimited alarms — with a free trial, cancel anytime.", StoreManager.freeAlarmLimit)
+                ).tag(Page.freeAlarm.rawValue)
 
                 OnboardingPage(
                     emoji: "⏰",
@@ -87,14 +97,12 @@ struct OnboardingView: View {
         }
     }
 
-    private var buttonTitle: String {
-        switch Page(rawValue: page) {
-        case .alarms:        return "⏰ " + L("Allow Alarms")
-        case .camera:        return "📷 " + L("Allow Camera")
-        case .notifications: return "🔔 " + L("Allow Notifications")
-        default:             return L("Continue")
-        }
-    }
+    /// Always a neutral "Continue" — including on the permission pages,
+    /// which lead straight into the system prompt. App Review guideline
+    /// 5.1.1(iv): a custom screen shown before a permission request must not
+    /// use "Allow" (or similar) on its button; the system alert is where the
+    /// user decides.
+    private var buttonTitle: String { L("Continue") }
 
     private func advance() {
         switch Page(rawValue: page) {

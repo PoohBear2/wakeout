@@ -131,11 +131,16 @@ struct ContactView: View {
             // {"ok":false,"error":"…"}.
             let httpOK = (response as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
             let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let ok = (reply?["ok"] as? Bool) ?? false
-            if httpOK && ok {
-                didSend = true
-            } else if let serverError = reply?["error"] as? String, !serverError.isEmpty {
+            let ok = reply?["ok"] as? Bool
+            if let serverError = reply?["error"] as? String, !serverError.isEmpty {
+                // The relay explicitly refused (throttle, too long, quota…).
                 errorText = serverError
+            } else if httpOK && ok != false {
+                // 2xx and the relay didn't say "ok":false. The mail is sent by
+                // the time Apps Script answers, so a body that isn't the
+                // expected JSON (older deployment, redirect quirk) must not be
+                // reported as a failure to the user.
+                didSend = true
             } else {
                 errorText = L("Something went wrong sending your message. Please try again.")
             }

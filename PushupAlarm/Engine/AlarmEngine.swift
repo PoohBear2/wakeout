@@ -70,6 +70,11 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// screen while this is non-nil, then `finishCelebration()` closes the cover.
     @Published var completion: CelebrationInfo?
 
+    /// Set by `finishCelebration` when the alarm that just ended was the
+    /// FREE alarm (the tier locked the moment it rang): the alarm list
+    /// opens the post-alarm paywall once the cover is down, then clears it.
+    @Published var postAlarmUpsellDue = false
+
     /// The alarm the user must beat with pushups, if any. Persisted.
     @Published private(set) var unsatisfiedAlarmID: UUID?
 
@@ -115,6 +120,11 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// can't stack checks up behind one slow daemon read.
     private var alertCheckInFlight = false
 
+    /// Watches the Pro entitlement: the moment it changes, the alarms are
+    /// re-synced with the daemon — a purchase re-registers alarms that the
+    /// free-tier lock had cancelled; a refund/lapse cancels them again.
+    private var entitlementWatcher: AnyCancellable?
+
     private override init() {
         super.init()
         if let raw = defaults.string(forKey: unsatisfiedKey) {
@@ -128,6 +138,10 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         self.store = store
         self.stats = stats
         AppSettings.registerDefaults(defaults)
+        // The free-alarm counter can never exceed the alarms actually on
+        // record (free workouts don't ring, so they're left out).
+        StoreManager.shared.reconcileFreeAlarms(
+            ringsOnRecord: stats.events.filter { $0.alarmID != StatsStore.freeWorkoutID }.count)
         AppLanguage.syncAppGroupIfNeeded()   // widget language, pre-App-Group installs
         UNUserNotificationCenter.current().delegate = self
 
@@ -135,6 +149,13 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             store.onAlarmsChanged = { [weak self] alarms in
                 self?.rescheduleAll(alarms)
             }
+            entitlementWatcher = StoreManager.shared.$isPro
+                .removeDuplicates()
+                .dropFirst()
+                .sink { [weak self] _ in
+                    guard let self, let store = self.store else { return }
+                    self.rescheduleAll(store.alarms)
+                }
             // Swiping the app away while pushups are owed: iOS grants a few
             // seconds of `applicationWillTerminate` grace to a process that
             // is still running (mid-challenge it always is — the ring keeps
@@ -194,6 +215,13 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// and after every resolved challenge. Order matters: the daemon sync is
     /// first so an edited alarm is re-registered immediately.
     func rescheduleAll(_ alarms: [Alarm]) {
+        // Free alarms used up and not Pro: NOTHING may ring. The daemon is
+        // synced to an empty list (cancelling every registration it holds),
+        // the missed-fire records are dropped, and the widget shows no next
+        // alarm. The store itself is untouched — subscribing runs this again
+        // (see `entitlementWatcher`) with the real list.
+        let alarms = schedulable(alarms)
+
         // Mirror the store into the system daemon (diff-based — untouched
         // alarms are left alone; see AlarmKitScheduler).
         alarmKitSync(alarms)
@@ -213,6 +241,22 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         WidgetBridge.save(alarms: alarms,
                           streak: stats?.currentStreak ?? 0,
                           totalPushups: stats?.totalPushups ?? 0)
+    }
+
+    /// The alarms that may actually be registered and rung right now: all of
+    /// them, or none once the free tier is locked (`StoreManager.isLocked`).
+    /// Every path that pushes alarms into the daemon goes through this.
+    ///
+    /// NOT while a challenge is up: the free alarm's own ring is what locks
+    /// the tier, and completing it kicks off async daemon work (stop the
+    /// alert, cancel the guard chain) that looks alarms up by their daemon
+    /// mapping. Syncing to an empty list in the same breath would drop those
+    /// mappings before that work lands, leaving a live guard registration
+    /// nobody can cancel — which then fires as a system alarm over the app.
+    /// So the empty sync waits for `finishCelebration` (ringingAlarm = nil),
+    /// by which point everything from completion has settled.
+    private func schedulable(_ alarms: [Alarm]) -> [Alarm] {
+        (StoreManager.shared.isLocked && ringingAlarm == nil) ? [] : alarms
     }
 
     // MARK: - Missed-fire enforcement ("until the pushups are done")
@@ -258,7 +302,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
               alarm.isEnabled
         else { return }
 
-        AlarmDiagnostics.log("⚠️ MISSED FIRE enforced: \(alarm.displayTime) was due \(Date(timeIntervalSince1970: missed.value)) but was never engaged — ringing challenge now")
         beginRinging(for: alarm)
     }
 
@@ -369,7 +412,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             try? await center.add(UNNotificationRequest(
                 identifier: "encouragement.\(alarm.id.uuidString)",
                 content: content, trigger: nil))
-            AlarmDiagnostics.log("💬 Encouragement posted (\(line != nil ? "live AI" : "pooled"))")
         }
     }
 
@@ -394,7 +436,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
 
     func appMovedToBackground() {
         stopAlertPoll()
-        AlarmDiagnostics.flush()
         // Nothing else to do: the system owns alarm delivery. (If a challenge
         // is up, the loud ring keeps playing — the `audio` background mode
         // covers actively-audible playback — and the watchdog keeps it loud.)
@@ -423,9 +464,11 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
                 // on the first activation it may not have been set yet when
                 // the synchronous startAlertPoll() above ran.
                 self.startAlertPoll()
-                if let store = self.store, !(await self.alarmKitVerify(store.alarms)) {
-                    AlarmDiagnostics.log("Activation health check: daemon registrations out of date — re-syncing")
-                    self.alarmKitSync(store.alarms)
+                if let store = self.store {
+                    let alarms = self.schedulable(store.alarms)
+                    if !(await self.alarmKitVerify(alarms)) {
+                        self.alarmKitSync(alarms)
+                    }
                 }
             }
         }
@@ -529,7 +572,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
 #if canImport(AlarmKit)
         if alarmKitActive, #available(iOS 26.0, *) {
             guard let id = ringingAlarm?.id ?? unsatisfiedAlarmID else { return }
-            AlarmDiagnostics.log("App terminating mid-challenge — pulling guard in to ~3 s for alarm \(id.uuidString.prefix(8))")
             // `willTerminate` is the LAST code this process runs: the moment
             // it returns, the process exits and any Tasks still queued are
             // simply thrown away — a fire-and-forget `Task { … }` here would
@@ -550,9 +592,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             while landedGate.wait(timeout: .now()) != .success && Date() < deadline {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             }
-            AlarmDiagnostics.log(landedGate.wait(timeout: .now()) == .success
-                ? "Termination guard landed — system alarm rings ~3 s after exit"
-                : "⚠️ Termination guard did not land in time — standing ~15 s guard covers the kill")
         }
 #endif
     }
@@ -582,7 +621,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
                 // must survive for the real foreground activation.
                 if handleAlarmKitAlerting(id) {
                     defaults.removeObject(forKey: pendingChallengeKey)
-                    AlarmDiagnostics.log("Picked up pending challenge (lock-screen slide) for alarm \(raw.prefix(8))")
                 }
             } else if ringingAlarm == nil, !alertCheckInFlight {
                 // Daemon read OFF the main thread: a cold daemon connection
@@ -593,7 +631,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
                     defer { self.alertCheckInFlight = false }
                     guard self.ringingAlarm == nil,
                           let id = await AlarmKitScheduler.shared.currentlyAlertingID() else { return }
-                    AlarmDiagnostics.log("Found daemon alarm ALERTING on activation — taking over (alarm \(id.uuidString.prefix(8)))")
                     self.handleAlarmKitAlerting(id)
                 }
             }
@@ -615,7 +652,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     @discardableResult
     private func handleAlarmKitAlerting(_ id: UUID) -> Bool {
         guard UIApplication.shared.applicationState != .background else {
-            AlarmDiagnostics.log("Alarm \(id.uuidString.prefix(8)) alerting while app is BACKGROUNDED — leaving the system alert ringing (takeover deferred to activation)")
             return false
         }
         alarmKitStop(id)
@@ -624,7 +660,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             // The system alert was just silenced for an id we can't resolve —
             // log it loudly, because to the user this looks like an alarm that
             // "never went off". Missed-fire enforcement remains the backstop.
-            AlarmDiagnostics.log("⚠️ Alerting id \(id.uuidString.prefix(8)) has no matching alarm in the store — system alert stopped without a challenge")
             return true
         }
         beginRinging(for: alarm)
@@ -638,7 +673,23 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         // foreground poll can all notice the same ring. First one wins.
         if ringingAlarm?.id == alarm.id { return }
 
-        AlarmDiagnostics.log("🔔 RINGING \(alarm.displayTime) — challenge up, in-app tone started")
+        // Free tier: every ring spends one free alarm. A re-ring of an
+        // occurrence that was already engaged (app killed mid-challenge —
+        // `unsatisfiedAlarmID` still points at it) was counted the first
+        // time, and the pushups are still owed even if the trial has since
+        // run out.
+        let alreadyEngaged = unsatisfiedAlarmID == alarm.id
+        if !alreadyEngaged, StoreManager.shared.isLocked {
+            // The daemon should hold nothing while locked (see
+            // `rescheduleAll`), but a stale registration or missed-fire
+            // record must never ring a challenge the user hasn't paid for:
+            // silence it and clear the bookkeeping instead.
+            alarmKitStop(alarm.id)
+            alarmKitCancelRearm(alarm.id)
+            if let store { rescheduleAll(store.alarms) }
+            return
+        }
+
         completion = nil
 
         // If the system alert is also sounding for this alarm, silence it —
@@ -658,7 +709,9 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         alarmKitArmGuard(alarm.id)
 
         stats?.logFire(alarmID: alarm.id)
+        if !alreadyEngaged { StoreManager.shared.registerAlarmRing() }
         let fileName = AlarmSound.resolve(alarm.sound).fileName
+
         RingtonePlayer.shared.startRinging(fileName: fileName, calm: alarm.isBedtime)
         markUnsatisfied(alarm.id)
         // This occurrence is now ENGAGED (the unsatisfied flag owns it from
@@ -703,14 +756,12 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// The challenge produced a form report (M12) — on completion, or on an
     /// emergency exit after enough reps. Stored for the alarm list's Form card.
     func recordFormReport(_ report: FormReport) {
-        AlarmDiagnostics.log("📋 Form report: \(report.repCount) reps, score \(report.score.map { String($0) } ?? "–"), tip \(report.tip.rawValue)")
         stats?.saveFormReport(report)
     }
 
     /// The user finished the pushups. Stops the alarm and hands off to the
     /// celebration screen (the cover stays up until `finishCelebration()`).
     func completeChallenge(for alarm: Alarm) {
-        AlarmDiagnostics.log("✅ Challenge COMPLETED for \(alarm.displayTime) (\(alarm.pushupCount) reps)")
         stopRingWatchdog()
         RingtonePlayer.shared.stopRinging()
         alarmKitStop(alarm.id)        // end the alerting system alarm, if any.
@@ -719,6 +770,8 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         // cancelled — it already covers the next occurrence by itself. Other
         // alarms' registrations and re-arms are never touched here.
         stats?.logCompletion(reps: alarm.pushupCount)
+        Analytics.log(.alarmDone, ["reps": alarm.pushupCount, "bedtime": alarm.isBedtime])
+        Analytics.logOnce(.firstAlarmDone, ["reps": alarm.pushupCount])
         clearUnsatisfied()
         // Retire THIS alarm's missed-fire record NOW, not at celebration
         // dismissal — if the app dies during the celebration, a stale record
@@ -737,8 +790,32 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             totalPushups: stats?.totalPushups ?? 0,
             exercise: alarm.exercise,
             completedAt: Date(),
-            isBedtime: alarm.isBedtime)
+            isBedtime: alarm.isBedtime,
+            freeAlarmsRemaining: StoreManager.shared.isPro ? nil
+                                 : StoreManager.shared.freeAlarmsRemaining,
+            askForRating: !alarm.isBedtime && RatingPrompt.shouldAsk(
+                completedAlarms: stats?.events.filter(\.isCompleted).count ?? 0))
         // ringingAlarm stays set so the cover remains and shows the celebration.
+    }
+
+    /// A free workout (the alarm list's workout button — no alarm ringing)
+    /// ended with `reps` counted. Logged as a completed session so it adds
+    /// to today's total and the streak exactly like an alarm or bedtime
+    /// session; the widget and streak-nudge copy are refreshed to match.
+    /// Returns the celebration to show, or nil if no reps were done.
+    func completeFreeWorkout(reps: Int) -> CelebrationInfo? {
+        guard reps > 0 else { return nil }
+        stats?.logFreeWorkout(reps: reps)
+        applyReminders()
+        WidgetBridge.save(alarms: store?.alarms ?? [],
+                          streak: stats?.currentStreak ?? 0,
+                          totalPushups: stats?.totalPushups ?? 0)
+        return CelebrationInfo(
+            pushups: reps,
+            streak: stats?.currentStreak ?? 0,
+            totalPushups: stats?.totalPushups ?? 0,
+            exercise: .pushup,
+            completedAt: Date())
     }
 
     /// Dismiss the celebration and close the alarm cover. We clear only
@@ -747,9 +824,14 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// challenge view — restarting the camera — while the cover is dismissing,
     /// which could hang the UI.
     func finishCelebration() {
+        // Decide BEFORE the cover drops: locked now + not Pro = that was
+        // the free alarm, and the offer should follow immediately.
+        postAlarmUpsellDue = StoreManager.shared.isLocked
         ringingAlarm = nil
         // Full re-sync: fresh missed-fire records, one-off alarms re-registered
-        // for their next occurrence if re-enabled.
+        // for their next occurrence if re-enabled — or, if this was the free
+        // alarm, everything de-registered now that the tier is locked (see
+        // `schedulable`).
         if let store { rescheduleAll(store.alarms) }
         // A DIFFERENT alarm's fire may have been owed while this one rang
         // (its past-due record survives every reschedule) — ring it now
@@ -760,7 +842,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// Emergency exit for a genuinely stuck user. Turns the alarm off WITHOUT
     /// logging a completion — so it counts as missed and breaks the streak.
     func graceExit(for alarm: Alarm) {
-        AlarmDiagnostics.log("Grace exit used for \(alarm.displayTime) — no completion logged")
         stopRingWatchdog()
         RingtonePlayer.shared.stopRinging()
         alarmKitStop(alarm.id)
@@ -800,33 +881,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         stored.isEnabled = false
         store?.update(stored)   // triggers rescheduleAll → daemon cleanup
         return true
-    }
-
-    // MARK: - Diagnostics
-
-    /// Ground truth for the Settings → Alarm Diagnostics screen: what the
-    /// system daemon actually holds, plus the app's missed-fire records.
-    func diagnosticsSnapshot() async -> [String] {
-        var lines: [String] = []
-#if canImport(AlarmKit)
-        if #available(iOS 26.0, *) {
-            lines += await AlarmKitScheduler.shared.debugSnapshot(alarms: store?.alarms ?? [])
-        } else {
-            lines.append("⚠️ AlarmKit unavailable on this iOS version — nothing can ring")
-        }
-#else
-        lines.append("⚠️ Built without AlarmKit — nothing can ring")
-#endif
-        if let dict = defaults.dictionary(forKey: expectedFiresKey) as? [String: TimeInterval] {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "EEE MMM d, h:mm a"
-            for (id, t) in dict.sorted(by: { $0.value < $1.value }) {
-                let label = store?.alarms.first(where: { $0.id.uuidString == id })?.displayTime
-                    ?? String(id.prefix(8))
-                lines.append("Next expected fire: \(label) → \(formatter.string(from: Date(timeIntervalSince1970: t)))")
-            }
-        }
-        return lines
     }
 
     // MARK: - Unsatisfied flag (persisted)

@@ -1,17 +1,50 @@
 import SwiftUI
 import StoreKit
 
-/// The paywall (Milestone 6).
+/// Where the paywall was opened from. Each moment gets its own headline
+/// and sub-copy, because "you just did it" converts differently from "you
+/// tapped a locked button" — and the context is logged with every
+/// `paywall_seen` so the funnel shows WHICH moment pays.
+enum PaywallContext: String, Identifiable {
+    /// Upgrade button, Settings, a locked feature.
+    case general
+    /// Right after onboarding — the free alarm is explained, the trial offered.
+    case onboarding
+    /// The free alarm's pushups were just completed: the product has proven
+    /// itself seconds ago.
+    case postAlarm
+    /// The free alarm is spent (or Pro lapsed) and the user tapped something:
+    /// the win-back screen.
+    case locked
+
+    var id: String { rawValue }
+}
+
+/// The paywall (Milestone 6, trial + contexts in Milestone 13).
 ///
-/// Leads with the **Founder's lifetime** ($9.99) as the hero, with the yearly
-/// subscription ($4.99/yr) as the low-commitment option. Prices come from
-/// StoreKit (`displayPrice`); a dash is shown until products have loaded.
+/// Leads with the **yearly** subscription ($29.99/yr) as the hero — with its
+/// **7-day free trial** when StoreKit says the user is eligible — the
+/// **monthly** plan ($4.99/mo) as the low-commitment option, and a
+/// **lifetime** one-time purchase for people who hate subscriptions.
+/// Prices come from StoreKit (`displayPrice`); a dash is shown until products
+/// have loaded. The yearly card's "SAVE n%" badge and per-month breakdown are
+/// computed from the live prices, so they stay right in every storefront and
+/// after any price change in App Store Connect.
+///
+/// App Review (3.1.2): the amount actually billed ("$29.99 / yr") is the most
+/// prominent price on each card; the per-month equivalent is secondary.
+///
+/// Always a closable sheet. Once the free alarm is used up
+/// (`StoreManager.isLocked`) the alarm list opens it for every action until
+/// the user pays.
 struct PaywallView: View {
+    var context: PaywallContext = .general
+
     @EnvironmentObject private var store: StoreManager
     @Environment(\.dismiss) private var dismiss
 
-    private enum Plan { case lifetime, yearly }
-    @State private var selected: Plan = .lifetime
+    private enum Plan { case yearly, monthly, lifetime }
+    @State private var selected: Plan = .yearly
     @State private var isPurchasing = false
 
     var body: some View {
@@ -30,7 +63,10 @@ struct PaywallView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
+                    Button {
+                        Analytics.log(.paywallDismissed, ["context": context.rawValue])
+                        dismiss()
+                    } label: {
                         Image(systemName: "xmark")
                             .font(.body.weight(.semibold))
                     }
@@ -41,7 +77,11 @@ struct PaywallView: View {
                 if pro { dismiss() }   // unlocked — get out of the way
             }
             // Don't replay an error from an earlier screen the moment we open.
-            .onAppear { store.lastError = nil }
+            .onAppear {
+                store.lastError = nil
+                Analytics.log(.paywallSeen, ["context": context.rawValue,
+                                             "trial_offered": store.offersTrial])
+            }
             // Products may have failed to load at launch (offline) — retry here.
             .task { if store.products.isEmpty { await store.loadProducts() } }
             .storeErrorAlert(store)
@@ -66,21 +106,63 @@ struct PaywallView: View {
                     .foregroundStyle(Theme.gradient)
             }
             .multilineTextAlignment(.center)
+            if let headline {
+                Text(headline)
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+            }
             // Keep this copy neutral: disparaging "subscription traps" directly
             // above a subscription we sell is an App Review / user-trust risk.
-            Text(L("Own your mornings. Pay once, or go yearly. Your call."))
+            Text(subcopy)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
     }
 
+    /// Context line above the sub-copy; nil for the plain upgrade screen.
+    private var headline: String? {
+        switch context {
+        case .general:    return nil
+        case .onboarding: return L("Your first %d alarms are free", StoreManager.freeAlarmLimit)
+        case .postAlarm:  return L("You did it. Keep the streak alive.")
+        case .locked:     return store.hasEverBeenPro
+                                ? L("Welcome back")
+                                : L("Your free alarms are used up")
+        }
+    }
+
+    private var subcopy: String {
+        let trial = store.trialDays
+        switch context {
+        case .general:
+            return trial != nil
+                ? L("Try everything free for %d days. Cancel anytime.", trial!)
+                : L("Own your mornings. Go yearly and save, or pay monthly.")
+        case .onboarding:
+            return trial != nil
+                ? L("Set it, do the pushups, feel it work. Start a %d-day free trial now for unlimited alarms — or use your free alarms first.", trial!)
+                : L("Set it, do the pushups, feel it work. Unlock unlimited alarms whenever you’re ready.")
+        case .postAlarm:
+            return trial != nil
+                ? L("That was your last free alarm. Start a %d-day free trial to keep waking up like this — cancel anytime.", trial!)
+                : L("That was your last free alarm. Go Pro to keep waking up like this.")
+        case .locked:
+            if store.hasEverBeenPro {
+                return L("Your Pro plan has ended. Pick a plan to switch your alarms back on.")
+            }
+            return trial != nil
+                ? L("No alarm will ring until you choose a plan. Start a %d-day free trial — you won’t be charged if you cancel before it ends.", trial!)
+                : L("No alarm will ring until you choose a plan. Go yearly and save, or pay monthly.")
+        }
+    }
+
     private var featureList: some View {
         VStack(alignment: .leading, spacing: 14) {
-            FeatureRow(icon: "infinity", title: L("Unlimited alarms"),
-                       subtitle: L("Set as many wake-ups as you want."))
-            FeatureRow(icon: "speaker.wave.3.fill", title: L("Every alarm sound"),
-                       subtitle: L("Unlock the whole sound library."))
+            FeatureRow(icon: "alarm.waves.left.and.right.fill", title: L("Unlimited alarms"),
+                       subtitle: L("As many wake-up alarms as you need, every sound unlocked."))
+            FeatureRow(icon: "globe", title: L("8 languages"),
+                       subtitle: L("English, Spanish, French, German, Portuguese, Chinese, Japanese, and Hindi."))
             FeatureRow(orb: true, title: L("AI Coach feedback"),
                        subtitle: L("Your pushups analyzed after every alarm — depth, tempo, balance."))
             FeatureRow(icon: "chart.bar.xaxis", title: L("Full stats & streaks"),
@@ -92,21 +174,55 @@ struct PaywallView: View {
     private var planCards: some View {
         VStack(spacing: 12) {
             PlanCard(
-                title: L("Lifetime"),
-                price: store.lifetime?.displayPrice ?? "—",
-                caption: L("One-time · Founder’s price"),
-                badge: L("BEST VALUE"),
-                isSelected: selected == .lifetime
-            ) { selected = .lifetime }
-
-            PlanCard(
                 title: L("Yearly"),
                 price: (store.yearly?.displayPrice ?? "—") + L(" / yr"),
-                caption: L("Auto-renews · cancel anytime"),
-                badge: nil,
+                caption: yearlyCaption,
+                badge: yearlyBadge,
                 isSelected: selected == .yearly
             ) { selected = .yearly }
+
+            PlanCard(
+                title: L("Monthly"),
+                price: (store.monthly?.displayPrice ?? "—") + L(" / mo"),
+                caption: L("Billed monthly · cancel anytime"),
+                badge: nil,
+                isSelected: selected == .monthly
+            ) { selected = .monthly }
+
+            // Only offered once StoreKit has it (it can be pulled from sale
+            // in App Store Connect without an app update).
+            if let lifetime = store.lifetime {
+                PlanCard(
+                    title: L("Lifetime"),
+                    price: lifetime.displayPrice + L(" once"),
+                    caption: L("Pay once · yours forever · no subscription"),
+                    badge: L("ONE-TIME"),
+                    isSelected: selected == .lifetime
+                ) { selected = .lifetime }
+            }
         }
+    }
+
+    /// "$2.50 / mo · billed yearly" — the yearly price spread over 12 months,
+    /// formatted in the storefront's own currency.
+    private var yearlyCaption: String {
+        guard let yearly = store.yearly else { return L("Auto-renews · cancel anytime") }
+        let perMonth = (yearly.price / 12).formatted(yearly.priceFormatStyle)
+        if let days = store.trialDays {
+            return L("%d days free, then %@ / mo · billed yearly", days, perMonth)
+        }
+        return L("%@ / mo · billed yearly", perMonth)
+    }
+
+    /// "SAVE 50%" — yearly vs. twelve months of the monthly plan. Falls back
+    /// to "BEST VALUE" until both prices are known (or if there's no saving).
+    private var yearlyBadge: String {
+        if store.offersTrial { return L("FREE TRIAL") }
+        guard let yearly = store.yearly, let monthly = store.monthly,
+              monthly.price > 0 else { return L("BEST VALUE") }
+        let ratio = NSDecimalNumber(decimal: yearly.price / (monthly.price * 12)).doubleValue
+        let percent = Int(((1 - ratio) * 100).rounded())
+        return percent > 0 ? L("SAVE %d%%", percent) : L("BEST VALUE")
     }
 
     private var ctaButton: some View {
@@ -125,12 +241,24 @@ struct PaywallView: View {
 
     private var restoreAndLegal: some View {
         VStack(spacing: 12) {
+            // The trial's terms, spelled out above the fold of the legal
+            // text: App Review 3.1.2 wants the price after the trial and
+            // the renewal clearly stated next to the trial CTA.
+            if selected == .yearly, let days = store.trialDays, let yearly = store.yearly {
+                Text(L("Free for %d days, then %@ / year. Cancel anytime before the trial ends and you won’t be charged.", days, yearly.displayPrice))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
             Button(L("Restore Purchases")) {
                 Task { await store.restore() }
             }
             .font(.subheadline)
 
-            Text(L("The yearly plan auto-renews unless cancelled at least 24 hours before the end of the period; manage it in Settings. The lifetime unlock is a one-time purchase. Payment is charged to your Apple ID."))
+            Text(selected == .lifetime
+                 ? L("One-time purchase, charged to your Apple ID. No subscription, no renewals.")
+                 : L("Subscriptions auto-renew at the price shown unless cancelled at least 24 hours before the end of the period. Manage or cancel anytime in Settings. Payment is charged to your Apple ID."))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -146,13 +274,20 @@ struct PaywallView: View {
     // MARK: - Purchase
 
     private var selectedProduct: Product? {
-        selected == .lifetime ? store.lifetime : store.yearly
+        switch selected {
+        case .yearly:   return store.yearly
+        case .monthly:  return store.monthly
+        case .lifetime: return store.lifetime
+        }
     }
 
     private var ctaTitle: String {
         switch selected {
-        case .lifetime: return L("Unlock Forever")
-        case .yearly:   return L("Unlock Yearly")
+        case .yearly:
+            if let days = store.trialDays { return L("Start %d-Day Free Trial", days) }
+            return L("Unlock Yearly")
+        case .monthly:  return L("Unlock Monthly")
+        case .lifetime: return L("Unlock Lifetime")
         }
     }
 
@@ -245,7 +380,7 @@ private struct PlanCard: View {
         .animation(.easeOut(duration: 0.18), value: isSelected)
     }
 
-    /// The "BEST VALUE" capsule. `fixedSize` guarantees the text is never
+    /// The "SAVE 50%" capsule. `fixedSize` guarantees the text is never
     /// squeezed or truncated — if it can't fit beside the title,
     /// `ViewThatFits` above moves it to the next line instead.
     @ViewBuilder
@@ -264,6 +399,6 @@ private struct PlanCard: View {
 }
 
 #Preview {
-    PaywallView()
+    PaywallView(context: .postAlarm)
         .environmentObject(StoreManager.shared)
 }

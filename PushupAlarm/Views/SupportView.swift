@@ -36,7 +36,7 @@ struct SupportView: View {
                 }
 
                 LegalSection(L("Pro and purchases")) {
-                    Bullet(L("Pro unlocks unlimited alarms, every alarm sound, full stats, and AI Coach form feedback. Choose an auto-renewing yearly plan or a one-time lifetime purchase."))
+                    Bullet(L("Pro unlocks unlimited alarms, every alarm sound, full stats, and AI Coach form feedback. Choose an auto-renewing yearly or monthly plan."))
                     Bullet(L("Restore: Settings → Restore Purchases."))
                     Bullet(L("Manage or cancel: iPhone Settings → your name → Subscriptions."))
                     Bullet(L("Refunds are handled by Apple at reportaproblem.apple.com."))

@@ -17,7 +17,7 @@ struct TermsView: View {
                 }
 
                 LegalSection(L("Subscriptions & purchases")) {
-                    Bullet(L("Wakeout Pro is available as an auto-renewing yearly subscription or a one-time lifetime purchase."))
+                    Bullet(L("Wakeout Pro is available as an auto-renewing yearly or monthly subscription."))
                     Bullet(L("Pro unlocks unlimited alarms, every alarm sound, full stats, and AI Coach form feedback."))
                     Bullet(L("Payment is charged to your Apple ID at confirmation of purchase."))
                     Bullet(L("A subscription automatically renews unless it's cancelled at least 24 hours before the end of the current period. Your account is charged for renewal within 24 hours before the period ends."))

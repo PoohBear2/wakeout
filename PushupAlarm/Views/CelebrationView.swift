@@ -1,4 +1,5 @@
 import SwiftUI
+import StoreKit
 
 /// Summary shown the instant the pushups are done (Milestone 7). Turns the worst
 /// moment of the morning into a small win — streak, reps, total — with a share
@@ -12,14 +13,44 @@ struct CelebrationInfo: Identifiable, Equatable {
     var completedAt: Date = Date()
     /// Bedtime pushups: quieter copy ("Sleep well"), no morning framing.
     var isBedtime: Bool = false
+    /// Free tier only (nil for Pro and free workouts): how many free alarms
+    /// are left after this one, shown so the user always knows where the
+    /// paywall is. 0 = that was the last one; the paywall follows.
+    var freeAlarmsRemaining: Int? = nil
+    /// Ask for an App Store rating on this screen (the engine sets it on the
+    /// second completed wake-up onward, once per app version — see
+    /// `RatingPrompt`). The happiest moment in the app: they just won.
+    var askForRating: Bool = false
+}
+
+/// When to ask for a rating. Apple shows the sheet at most three times a
+/// year per app and ignores calls beyond that, so we spend them well: never
+/// on the first alarm (no opinion yet), never on bedtime or free workouts
+/// (lower-stakes moments), and once per version.
+enum RatingPrompt {
+    private static let askedVersionKey = "ratingPrompt.askedVersion"
+    static let minimumCompletedAlarms = 2
+
+    static func shouldAsk(completedAlarms: Int) -> Bool {
+        guard completedAlarms >= minimumCompletedAlarms else { return false }
+        return UserDefaults.standard.string(forKey: askedVersionKey) != currentVersion
+    }
+
+    static func markAsked() {
+        UserDefaults.standard.set(currentVersion, forKey: askedVersionKey)
+    }
+
+    private static var currentVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+    }
 }
 
 struct CelebrationView: View {
     let info: CelebrationInfo
     var onDone: () -> Void
 
-    @State private var shareImage: Image?
     @State private var appeared = false
+    @Environment(\.requestReview) private var requestReview
 
     var body: some View {
         ZStack {
@@ -34,27 +65,13 @@ struct CelebrationView: View {
 
                 Spacer()
 
-                // Success mark — a spinner while the share card is still
-                // rendering, so the user knows the page is loading; the
-                // checkmark pops in once everything is ready.
-                Group {
-                    if shareImage == nil {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(.white)
-                            .scaleEffect(2.4)
-                    } else {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 84))
-                            .foregroundStyle(.white)
-                            .transition(.scale.combined(with: .opacity))
-                    }
-                }
-                .frame(width: 92, height: 92)
-                .scaleEffect(appeared ? 1 : 0.5)
-                .opacity(appeared ? 1 : 0)
-                .animation(.spring(response: 0.45, dampingFraction: 0.65),
-                           value: shareImage == nil)
+                // Success mark.
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 84))
+                    .foregroundStyle(.white)
+                    .frame(width: 92, height: 92)
+                    .scaleEffect(appeared ? 1 : 0.5)
+                    .opacity(appeared ? 1 : 0)
 
                 // The date is the focal point of the screen.
                 Text(info.completedAt.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute().locale(AppLanguage.current.locale)))
@@ -81,6 +98,15 @@ struct CelebrationView: View {
                 }
                 .padding(.top, 8)
 
+                if let left = info.freeAlarmsRemaining {
+                    Label(freeAlarmsLine(left), systemImage: left > 0 ? "gift.fill" : "lock.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(.white.opacity(0.18), in: Capsule())
+                        .padding(.top, 4)
+                }
+
                 Spacer()
 
                 ShareButton
@@ -105,35 +131,28 @@ struct CelebrationView: View {
         .onAppear {
             withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) { appeared = true }
         }
-        // Render the share card off the critical path so both buttons are
-        // responsive the moment the screen appears. `ImageRenderer` is
-        // main-actor bound, so let the entrance animation settle first, then
-        // render at a lighter scale. A `.task` so SwiftUI cancels it if the
-        // screen is dismissed before the render happens.
         .task {
-            guard shareImage == nil else { return }
-            try? await Task.sleep(for: .seconds(0.3))   // let the UI settle
+            // Let the checkmark land and the numbers sink in, then ask.
+            guard info.askForRating else { return }
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
             guard !Task.isCancelled else { return }
-            shareImage = ShareCardRenderer.image(
-                headline: info.isBedtime ? L("%d bedtime pushups done", info.pushups)
-                                         : L("%d pushups done", info.pushups),
-                streak: info.streak,
-                totalPushups: info.totalPushups)
+            RatingPrompt.markAsked()
+            Analytics.log(.ratingPromptShown)
+            requestReview()
         }
     }
 
-    /// The Share control. It's always on screen and tappable; while the card is
-    /// still rendering it shows a subtle "preparing" state instead of blocking.
-    @ViewBuilder
+    /// The Share control — live the instant the screen appears. The card
+    /// image is rendered only when the share sheet asks for it (see
+    /// `ShareCardItem`), so nothing is prepared up front.
     private var ShareButton: some View {
-        if let shareImage {
-            ShareLink(item: shareImage,
-                      preview: SharePreview(L("My Wakeout streak"), image: shareImage)) {
-                shareLabel(title: L("Share"), enabled: true)
-            }
-        } else {
-            shareLabel(title: L("Preparing share…"), enabled: false)
-                .opacity(0.6)
+        ShareLink(item: ShareCardItem(
+                    headline: info.isBedtime ? L("%d bedtime pushups done", info.pushups)
+                                             : L("%d pushups done", info.pushups),
+                    streak: info.streak,
+                    totalPushups: info.totalPushups),
+                  preview: SharePreview(L("My Wakeout streak"))) {
+            shareLabel(title: L("Share"), enabled: true)
         }
     }
 
@@ -146,6 +165,14 @@ struct CelebrationView: View {
             .foregroundStyle(.white)
             // Full-pill hit area, independent of the translucent background.
             .contentShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func freeAlarmsLine(_ left: Int) -> String {
+        switch left {
+        case 0:  return L("That was your last free alarm")
+        case 1:  return L("1 free alarm left")
+        default: return L("%d free alarms left", left)
+        }
     }
 
     private func stat(_ value: String, _ label: String, _ icon: String) -> some View {

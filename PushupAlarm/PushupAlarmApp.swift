@@ -23,6 +23,10 @@ struct PushupAlarmApp: App {
     @AppStorage(AppSettings.appTheme) private var appTheme = "system"
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        Analytics.configure()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -50,6 +54,7 @@ struct PushupAlarmApp: App {
                     case .active:
                         AppTheme.apply(appTheme)   // the window exists by now
                         engine.appBecameActive()
+                        Analytics.log(.appOpen)
                         // Pick up renewals / refunds / purchases made elsewhere.
                         Task { await storeManager.refreshEntitlements() }
                     default:          break

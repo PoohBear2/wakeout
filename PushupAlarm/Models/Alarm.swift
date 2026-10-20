@@ -91,9 +91,11 @@ enum AlarmKind: String, Codable {
     case wake
     /// The bedtime alarm (Settings → Bedtime pushups): a calm tone at a
     /// gentler volume, no vibration, "Time to wind down". Managed by
-    /// Settings, not by the alarm list — there is at most one, it repeats
-    /// every day, and it never counts toward the free-tier alarm limit.
+    /// Settings, not by the alarm list — there is at most one and it repeats
+    /// every day. Like any alarm, each time it rings it spends one of the
+    /// free tier's free alarms (see `StoreManager`).
     case bedtime
+
 }
 
 /// A single alarm.

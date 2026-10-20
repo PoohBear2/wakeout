@@ -28,7 +28,6 @@ struct SettingsView: View {
                 proSection
                 bedtimeSection
                 remindersSection
-                diagnosticsSection
                 aboutSection
             }
             .scrollContentBackground(.hidden)
@@ -77,6 +76,11 @@ struct SettingsView: View {
             if storeManager.isPro {
                 Label(L("Wakeout Pro is active"), systemImage: "checkmark.seal.fill")
                     .foregroundStyle(Theme.accent)
+                if storeManager.isInTrial, let ends = storeManager.trialEndsAt {
+                    Text(L("Free trial · billing starts %@", ends.formatted(date: .abbreviated, time: .omitted)))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 if storeManager.isSubscriber {
                     Link(L("Manage subscription"), destination: AppInfo.manageSubscriptionsURL)
                 }
@@ -84,7 +88,8 @@ struct SettingsView: View {
                 Button {
                     showingPaywall = true
                 } label: {
-                    Label(L("Upgrade to Pro"), systemImage: "crown.fill")
+                    Label(storeManager.offersTrial ? L("Start free trial") : L("Upgrade to Pro"),
+                          systemImage: "crown.fill")
                 }
                 Button(L("Restore Purchases")) {
                     Task { await storeManager.restore() }
@@ -153,16 +158,6 @@ struct SettingsView: View {
         await refreshNotificationStatus()
     }
 
-    private var diagnosticsSection: some View {
-        Section {
-            NavigationLink(L("Alarm Diagnostics")) { AlarmDiagnosticsView() }
-        } header: {
-            Text(L("Diagnostics")).techLabel()
-        } footer: {
-            Text(L("See exactly what's scheduled with iOS right now, and a log of every alarm event."))
-        }
-    }
-
     private var aboutSection: some View {
         Section {
             HStack {
@@ -201,67 +196,6 @@ struct SettingsView: View {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "\(v) (\(b))"
-    }
-}
-
-// MARK: - Alarm Diagnostics
-
-/// Ground truth behind "will my alarm ring?": what the system daemon holds
-/// right now, plus the persistent event log (rings, syncs, stops, re-arms,
-/// missed-fire enforcement). Tap ↻ after making changes.
-private struct AlarmDiagnosticsView: View {
-    @EnvironmentObject private var engine: AlarmEngine
-    @State private var snapshot: [String] = []
-    @State private var events: [String] = []
-
-    var body: some View {
-        List {
-            Section {
-                if snapshot.isEmpty {
-                    Text(L("Nothing to show")).foregroundStyle(.secondary)
-                }
-                ForEach(Array(snapshot.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.footnote.monospaced())
-                        .textSelection(.enabled)
-                }
-            } header: {
-                Text(L("Scheduled with iOS right now"))
-            } footer: {
-                Text(L("Every enabled alarm must show ✅. A ❌ line means iOS is not holding that alarm and it will not ring."))
-            }
-
-            Section(L("Event log (newest first)")) {
-                if events.isEmpty {
-                    Text(L("No events recorded yet")).foregroundStyle(.secondary)
-                }
-                ForEach(Array(events.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(AppBackdrop())
-        .navigationTitle(L("Alarm Diagnostics"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { refresh() } label: { Image(systemName: "arrow.clockwise") }
-                    .accessibilityLabel(L("Refresh"))
-            }
-        }
-        .onAppear { refresh() }
-    }
-
-    @MainActor
-    private func refresh() {
-        events = AlarmDiagnostics.entries()
-        Task { @MainActor in
-            snapshot = await engine.diagnosticsSnapshot()
-        }
     }
 }
 

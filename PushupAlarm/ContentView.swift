@@ -5,6 +5,15 @@ import UIKit
 ///
 /// Milestone 6 gated the app behind Pro. Milestone 7 shows first-launch
 /// onboarding (with in-context permissions).
+///
+/// Free tier: the first `StoreManager.freeAlarmLimit` alarms that ring are
+/// free, with the full Pro feature set (every sound, form feedback, Stats;
+/// one wake-up alarm at a time — see `StoreManager`). Once they're used up,
+/// or a Pro subscription has lapsed
+/// (`StoreManager.isLocked`), the list stays visible and browsable, but every
+/// action on this screen — add, edit or toggle an alarm, free workout, AI
+/// Coach, Settings, the bedtime strip — opens the paywall instead
+/// (`gated`). No alarm rings until the user subscribes.
 struct ContentView: View {
     @EnvironmentObject private var store: AlarmStore
     @EnvironmentObject private var stats: StatsStore
@@ -14,17 +23,15 @@ struct ContentView: View {
 
     /// "system" until the user first taps the theme toggle; then "light"/"dark".
     @AppStorage(AppSettings.appTheme) private var appTheme = "system"
-
-    /// Accessibility settings that widen toolbar controls (Settings ›
-    /// Accessibility › Display & Text Size). Bold Text sets
-    /// `legibilityWeight == .bold`; Larger Text raises `dynamicTypeSize`.
-    /// Both feed `isCompactToolbar` so the bar switches to our own "•••"
-    /// menu before iOS can crush the controls into its broken one.
-    @Environment(\.legibilityWeight) private var legibilityWeight
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// The scheme the app is ACTUALLY showing right now — resolves "system"
+    /// to whatever iOS is in. The Appearance menu item always offers the
+    /// opposite of this, so the first tap on a dark system shows "Light".
+    @Environment(\.colorScheme) private var colorScheme
 
     /// Persisted: has the user completed onboarding?
     @AppStorage(AppSettings.onboarded) private var onboarded = false
+    /// The post-onboarding paywall is shown exactly once per install.
+    @AppStorage(AppSettings.onboardingPaywallShown) private var onboardingPaywallShown = false
 
     /// Standing permission status (alarms + camera). Never blocks the app:
     /// anything missing surfaces as an informational banner with the reason
@@ -37,11 +44,97 @@ struct ContentView: View {
 
     @State private var editorTarget: EditorTarget?
     @State private var showingStats = false
-    @State private var showingPaywall = false
+    /// The paywall sheet, tagged with WHERE it was opened from (copy +
+    /// analytics differ per moment). nil = not showing.
+    @State private var paywall: PaywallContext?
     @State private var showingSettings = false
     @State private var showingCoach = false
+    /// Free workout cover (the workout button next to "+").
+    @State private var showingWorkout = false
+    /// True from the moment the workout cover is requested until its
+    /// dismissal has fully COMPLETED (`onDismiss`). While it's up, an alarm
+    /// that starts ringing is held back from the ringing cover — two
+    /// full-screen covers can't present at once — and handed over the
+    /// instant the workout cover is gone.
+    @State private var workoutCoverUp = false
+
+    /// Free alarms used up and not Pro: every action opens the paywall.
+    /// Runs `action` otherwise.
+    private func gated(_ action: () -> Void) {
+        if storeManager.isLocked {
+            paywall = .locked
+        } else {
+            action()
+        }
+    }
 
     var body: some View {
+        mainScreen
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIApplication.didBecomeActiveNotification)) { _ in
+            // Re-evaluate on every return to the foreground so the banner
+            // appears/disappears the moment access changes in Settings.
+            Task { await permissions.refresh() }
+        }
+        .sheet(item: $editorTarget) { target in
+            SetAlarmView(existing: target.alarm)
+        }
+        .sheet(isPresented: $showingStats) { StatsView() }
+        .sheet(item: $paywall) { PaywallView(context: $0) }
+        .sheet(isPresented: $showingSettings) { SettingsView() }
+        .sheet(isPresented: $showingCoach) { AICoachView() }
+        .fullScreenCover(item: Binding(
+            get: { workoutCoverUp ? nil : engine.ringingAlarm },
+            set: { if !workoutCoverUp { engine.ringingAlarm = $0 } }
+        )) { alarm in
+            RingingView(alarm: alarm)
+        }
+        .fullScreenCover(isPresented: $showingWorkout,
+                         onDismiss: { workoutCoverUp = false }) {
+            FreeWorkoutView()
+        }
+        // A real alarm always wins: close the free workout so the ringing
+        // challenge can take over (see `workoutCoverUp`).
+        .onChange(of: engine.ringingAlarm?.id) { _, id in
+            if id != nil, showingWorkout { showingWorkout = false }
+            // The free alarm's celebration just closed: this is the moment
+            // the product has proven itself, so make the offer NOW rather
+            // than when they next tap a locked button. Small delay — the
+            // full-screen cover must finish dismissing before a sheet can
+            // present.
+            if id == nil, engine.postAlarmUpsellDue {
+                engine.postAlarmUpsellDue = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                    if paywall == nil, !storeManager.isPro { paywall = .postAlarm }
+                }
+            }
+        }
+        .fullScreenCover(isPresented: Binding(get: { !onboarded }, set: { _ in })) {
+            OnboardingView {
+                onboarded = true
+                Analytics.log(.onboardingDone)
+                Task {
+                    await engine.refreshPermission()
+                    await permissions.refresh()
+                }
+                // The onboarding paywall: free alarm explained, trial
+                // offered, always closable. Once per install.
+                if !onboardingPaywallShown, !storeManager.isPro {
+                    onboardingPaywallShown = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                        if paywall == nil { paywall = .onboarding }
+                    }
+                }
+            }
+        }
+        .task {
+            await engine.configure(store: store, stats: stats)
+            await permissions.refresh()
+            renderOrbIcon()
+        }
+    }
+
+    private var mainScreen: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 // Pinned page title. The system LARGE navigation title is
@@ -60,6 +153,7 @@ struct ContentView: View {
                 if onboarded {
                     PermissionsBanner(permissions: permissions)
                 }
+                freeTierBanner
                 if store.wakeAlarms.isEmpty {
                     Spacer()
                     emptyState
@@ -68,9 +162,11 @@ struct ContentView: View {
                     List {
                         ForEach(store.wakeAlarms) { alarm in
                             Button {
-                                editorTarget = .edit(alarm)
+                                gated { editorTarget = .edit(alarm) }
                             } label: {
-                                AlarmRow(alarm: alarm)
+                                AlarmRow(alarm: alarm, onToggle: {
+                                    gated { store.toggle(alarm) }
+                                })
                             }
                             .buttonStyle(.plain)
                             .listRowBackground(Color.clear)
@@ -95,7 +191,7 @@ struct ContentView: View {
                 if !storeManager.isPro {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button {
-                            showingPaywall = true
+                            paywall = .general
                         } label: {
                             Label(L("Upgrade"), systemImage: "crown.fill")
                                 .font(.subheadline.weight(.semibold))
@@ -104,136 +200,50 @@ struct ContentView: View {
                         .accessibilityLabel(L("Upgrade to Pro"))
                     }
                 }
-                // ONE toolbar item wrapping all trailing controls in an
-                // HStack. iOS 26 collapses a crowded multi-item group into a
-                // "•••" overflow menu (with unreliable taps) — e.g. the
-                // moment the free-tier Upgrade button widens the bar. A
-                // single item can never be split, so every control always
-                // renders — as long as the bar is wide enough.
-                //
-                // With Display Zoom (Settings › Display & Brightness › Zoomed)
-                // the bar is ~320pt, so even the single item can't fit and
-                // iOS crushes it into a bare "•••" whose contents render
-                // badly. On those narrow bars we draw our OWN overflow menu
-                // instead: "+" stays visible (the primary action) and the
-                // rest become proper rows with an icon and a name.
+                // ONE toolbar item holding exactly two fixed-size controls:
+                // "+" (add alarm) and, directly to its right, a "•••" menu
+                // with everything else. This is the ONLY trailing layout —
+                // no device/zoom/text-size heuristics — so the bar looks
+                // identical on every iPhone, Display Zoom setting, Dynamic
+                // Type size, Bold Text, and iOS version. Two icon-only
+                // controls always fit, so iOS never gets a chance to
+                // collapse the group into its own overflow menu.
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if isCompactToolbar {
-                        compactTrailingControls
-                    } else {
-                        fullTrailingControls
-                    }
+                    trailingControls
                 }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UIApplication.didBecomeActiveNotification)) { _ in
-            // Re-evaluate on every return to the foreground so the banner
-            // appears/disappears the moment access changes in Settings.
-            Task { await permissions.refresh() }
-        }
-        .sheet(item: $editorTarget) { target in
-            SetAlarmView(existing: target.alarm)
-        }
-        .sheet(isPresented: $showingStats) { StatsView() }
-        .sheet(isPresented: $showingPaywall) { PaywallView() }
-        .sheet(isPresented: $showingSettings) { SettingsView() }
-        .sheet(isPresented: $showingCoach) { AICoachView() }
-        .fullScreenCover(item: $engine.ringingAlarm) { alarm in
-            RingingView(alarm: alarm)
-        }
-        .fullScreenCover(isPresented: Binding(get: { !onboarded }, set: { _ in })) {
-            OnboardingView {
-                onboarded = true
-                Task {
-                    await engine.refreshPermission()
-                    await permissions.refresh()
-                }
-            }
-        }
-        .task {
-            await engine.configure(store: store, stats: stats)
-            await permissions.refresh()
-            renderOrbIcon()
         }
     }
 
     // MARK: - Toolbar
 
-    /// True whenever the trailing controls might not fit inline — narrow
-    /// bars (Display Zoom, small phones, the free-tier Upgrade button eating
-    /// the leading side) AND accessibility settings that widen every
-    /// control: Bold Text, Larger Text / accessibility Dynamic Type sizes,
-    /// Button Shapes. Erring on the compact side is cheap (one extra tap
-    /// for secondary controls); erring the other way lets iOS collapse the
-    /// bar into a system overflow menu that renders our controls badly.
-    private var isCompactToolbar: Bool {
-        let screen = UIScreen.main
-        let zoomed = screen.nativeScale > screen.scale + 0.01
-        let width = screen.bounds.width
-        let boldText = legibilityWeight == .bold || UIAccessibility.isBoldTextEnabled
-        let largeText = dynamicTypeSize > .large
-        let buttonShapes = UIAccessibility.buttonShapesEnabled
-        if zoomed || boldText || largeText || buttonShapes { return true }
-        return width < 360 || (!storeManager.isPro && width < 380)
-    }
-
-    /// Every control inline. Used when the bar has room.
-    ///
-    /// Each control is a `Label`, not a bare `Image`: the navigation bar
-    /// shows only the icon, but if iOS ever collapses the item into its own
-    /// overflow menu (fonts wider than we predicted), the rows still get an
-    /// icon AND a name instead of rendering blank.
-    private var fullTrailingControls: some View {
-        HStack(spacing: 16) {
-            Menu {
-                languagePicker
-            } label: {
-                Label(L("Language"), systemImage: "globe")
+    /// Workout, "+", then a "•••" menu listing the remaining controls as
+    /// icon + name rows. Both are icon-only with a fixed hit size, so their width does
+    /// not change with Dynamic Type, Bold Text, Button Shapes, or Display
+    /// Zoom — the pair renders the same everywhere.
+    private var trailingControls: some View {
+        HStack(spacing: 12) {
+            // Free workout: straight into the pushup camera, no alarm needed.
+            Button { gated { startWorkout() } } label: {
+                Label(L("Free workout"), systemImage: "figure.strengthtraining.traditional")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
-            .accessibilityLabel(L("Language"))
-
-            Button { toggleTheme() } label: {
-                Label(L("Appearance"), systemImage: themeIcon)
-            }
-            .accessibilityLabel(L("Appearance"))
+            .accessibilityLabel(L("Free workout"))
 
             Button { addAlarmTapped() } label: {
                 Label(L("Add alarm"), systemImage: "plus")
-            }
-            .accessibilityLabel(L("Add alarm"))
-
-            Button { statsTapped() } label: {
-                Label(L("Stats"), systemImage: "chart.bar.xaxis")
-            }
-            .accessibilityLabel(L("Stats"))
-
-            Button { showingCoach = true } label: {
-                // The coach's glowing energy orb IS its button. (Wrapping it
-                // in a Label let the bar drop the custom icon on wide bars.)
-                EnergyOrbView(size: 18)
-                    .frame(width: 28, height: 28)
-            }
-            .accessibilityLabel(L("AI Coach"))
-
-            Button { showingSettings = true } label: {
-                Label(L("Settings"), systemImage: "gearshape")
-            }
-            .accessibilityLabel(L("Settings"))
-        }
-    }
-
-    /// "+" plus a "•••" menu listing the remaining controls as icon + name
-    /// rows. Used on narrow bars (Display Zoom).
-    private var compactTrailingControls: some View {
-        HStack(spacing: 16) {
-            Button { addAlarmTapped() } label: {
-                Label(L("Add alarm"), systemImage: "plus")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(L("Add alarm"))
 
             Menu {
-                Button { showingCoach = true } label: {
+                Button { gated { showingCoach = true } } label: {
                     // Menu rows can't host live views, so the orb is
                     // rendered once to a bitmap and used as the row icon.
                     Label {
@@ -249,12 +259,12 @@ struct ContentView: View {
                 Button { statsTapped() } label: {
                     Label(L("Stats"), systemImage: "chart.bar.xaxis")
                 }
-                Button { showingSettings = true } label: {
+                Button { gated { showingSettings = true } } label: {
                     Label(L("Settings"), systemImage: "gearshape")
                 }
                 Divider()
                 Button { toggleTheme() } label: {
-                    Label(L("Appearance"), systemImage: themeIcon)
+                    Label(themeLabel, systemImage: themeIcon)
                 }
                 Menu {
                     languagePicker
@@ -263,9 +273,15 @@ struct ContentView: View {
                 }
             } label: {
                 Label(L("More"), systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(L("More"))
         }
+        .fixedSize()
+        .dynamicTypeSize(.large)
     }
 
     private var languagePicker: some View {
@@ -283,26 +299,115 @@ struct ContentView: View {
         orbIcon = renderer.uiImage
     }
 
-    private var themeIcon: String {
-        appTheme == "dark" ? "moon.fill" : "sun.max.fill"
-    }
-
-    private func toggleTheme() {
-        appTheme = (appTheme == "dark" ? "light" : "dark")
-    }
-
-    // MARK: - Gated actions
-
-    private func addAlarmTapped() {
-        if storeManager.canAddAlarm(currentCount: store.wakeAlarms.count) {
-            editorTarget = .new
-        } else {
-            showingPaywall = true
+    /// The scheme currently on screen. When the user hasn't picked one yet
+    /// (`appTheme == "system"`) that is the system's scheme, read from the
+    /// environment; otherwise their explicit choice.
+    private var effectiveScheme: ColorScheme {
+        switch appTheme {
+        case "dark": return .dark
+        case "light": return .light
+        default: return colorScheme
         }
     }
 
+    /// The menu item advertises the appearance you'd SWITCH TO — the opposite
+    /// of what's on screen: a sun while the app is dark, a moon while light.
+    private var themeIcon: String {
+        effectiveScheme == .dark ? "sun.max.fill" : "moon.fill"
+    }
+
+    private var themeLabel: String {
+        effectiveScheme == .dark ? L("Light Mode") : L("Dark Mode")
+    }
+
+    private func toggleTheme() {
+        appTheme = (effectiveScheme == .dark ? "light" : "dark")
+    }
+
+    // MARK: - Actions
+
+    private func addAlarmTapped() {
+        gated {
+            if storeManager.canAddAlarm(currentCount: store.wakeAlarms.count) {
+                editorTarget = .new
+            } else {
+                paywall = .general
+            }
+        }
+    }
+
+    private func startWorkout() {
+        guard engine.ringingAlarm == nil else { return }
+        workoutCoverUp = true
+        showingWorkout = true
+    }
+
     private func statsTapped() {
-        if storeManager.isPro { showingStats = true } else { showingPaywall = true }
+        if storeManager.isStatsLocked { paywall = .locked } else { showingStats = true }
+    }
+
+    // MARK: - Free tier banner
+
+    /// Tells free users where they stand BEFORE the lock, so the paywall is
+    /// never a surprise: "Your first 2 alarms are free" → "1 free alarm
+    /// left" → "Free alarms used — no alarm will ring" once they're spent
+    /// (or Pro lapsed). Tapping opens the paywall. Hidden for Pro.
+    @ViewBuilder
+    private var freeTierBanner: some View {
+        if !storeManager.isPro {
+            let locked = storeManager.isLocked
+            Button { paywall = locked ? .locked : .general } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: locked ? "lock.fill" : "gift.fill")
+                        .foregroundStyle(locked ? Color.orange : Theme.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(freeTierTitle)
+                            .font(.subheadline.weight(.semibold))
+                        Text(freeTierSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(storeManager.offersTrial ? L("Try free") : L("Upgrade"))
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Theme.gradient, in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .glassCard(cornerRadius: 14)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(locked ? Color.orange.opacity(0.6) : Color.clear, lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+            .accessibilityLabel(freeTierTitle + ". " + freeTierSubtitle)
+        }
+    }
+
+    private var freeTierTitle: String {
+        if storeManager.isLocked {
+            return storeManager.hasEverBeenPro ? L("Your Pro plan has ended")
+                                               : L("Free alarms used")
+        }
+        let n = storeManager.freeAlarmsRemaining
+        if n == StoreManager.freeAlarmLimit { return L("Your first %d alarms are free", n) }
+        return n == 1 ? L("1 free alarm left") : L("%d free alarms left", n)
+    }
+
+    private var freeTierSubtitle: String {
+        if storeManager.isLocked {
+            return L("No alarm will ring until you pick a plan.")
+        }
+        if let days = storeManager.trialDays {
+            return L("Then %d days free with Pro — unlimited alarms, cancel anytime.", days)
+        }
+        return L("Unlock unlimited alarms anytime.")
     }
 
     // MARK: - Pieces
@@ -321,7 +426,7 @@ struct ContentView: View {
                                tint: .green)
             }
             // Full-width form tile, same height as the two above (M12).
-            FormTile(onUnlock: { showingPaywall = true })
+            FormTile(onUnlock: { paywall = .locked })
         }
         .padding(.horizontal)
         .padding(.top, 4)
@@ -355,7 +460,7 @@ struct ContentView: View {
     /// Always shown: the current bedtime when it's on, an invitation when
     /// it's off.
     private func bedtimeRow(_ alarm: Alarm?) -> some View {
-        Button { showingSettings = true } label: {
+        Button { gated { showingSettings = true } } label: {
             HStack(spacing: 10) {
                 Image(systemName: alarm == nil ? "moon.stars" : "moon.stars.fill")
                     .foregroundStyle(Theme.violet)
@@ -414,8 +519,10 @@ private enum EditorTarget: Identifiable {
 }
 
 private struct AlarmRow: View {
-    @EnvironmentObject private var store: AlarmStore
     let alarm: Alarm
+    /// The switch was flipped. The list decides what that means (toggle
+    /// the alarm, or open the paywall once the free alarms are gone).
+    let onToggle: () -> Void
 
     var body: some View {
         HStack {
@@ -433,7 +540,7 @@ private struct AlarmRow: View {
             Spacer()
             Toggle("", isOn: Binding(
                 get: { alarm.isEnabled },
-                set: { _ in store.toggle(alarm) }
+                set: { _ in onToggle() }
             ))
             .labelsHidden()
             .tint(Theme.accent)

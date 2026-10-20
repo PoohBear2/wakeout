@@ -165,7 +165,7 @@ final class AlarmKitScheduler {
             return false
         case .notDetermined:
             do { return try await manager.requestAuthorization() == .authorized }
-            catch { AlarmDiagnostics.log("⚠️ AlarmKit authorization failed — \(error)"); return false }
+            catch { return false }
         @unknown default:
             return false
         }
@@ -184,7 +184,6 @@ final class AlarmKitScheduler {
         guard isAuthorized else {
             // Loud on purpose: without authorization the app has NO alarm
             // system and nothing will ring.
-            AlarmDiagnostics.log("⚠️ sync SKIPPED — not authorized (state: \(manager.authorizationState)). NO alarms are scheduled with the system.")
             return
         }
         generation += 1
@@ -216,7 +215,6 @@ final class AlarmKitScheduler {
         // What the daemon actually holds right now (read off-main; a cold
         // daemon connection can stall for seconds).
         guard let daemonAlarms = await Self.daemonAlarms() else {
-            AlarmDiagnostics.log("⚠️ sync aborted — could not read the daemon's alarm list")
             return
         }
         let daemonIDs = Set(daemonAlarms.map(\.id))
@@ -254,7 +252,6 @@ final class AlarmKitScheduler {
             if current == nil { reason = "new alarm" }
             else if !currentIsLive { reason = "registration MISSING from daemon" }
             else { reason = "schedule changed" }
-            AlarmDiagnostics.log("Sync: (re)registering \(plan.alarm.displayTime) (\(plan.alarm.repeatSummary)) — \(reason)")
             if let newKitID = await scheduleVerified(plan.alarm, schedule: plan.schedule) {
                 let old = current?.kitID
                 registrations[appID] = Registration(kitID: newKitID, fingerprint: plan.fingerprint,
@@ -283,7 +280,6 @@ final class AlarmKitScheduler {
             if wantedKitIDs.contains(daemonAlarm.id) { continue }
             if wantedRearmIDs.contains(daemonAlarm.id) { continue }
             if daemonAlarm.state == .alerting { continue }   // engine's job
-            AlarmDiagnostics.log("Sync: cancelling unwanted daemon registration [\(daemonAlarm.id.uuidString.prefix(8))]")
             try? manager.cancel(id: daemonAlarm.id)
         }
 
@@ -322,7 +318,6 @@ final class AlarmKitScheduler {
         Task { @MainActor in
             guard let daemonAlarms = await Self.daemonAlarms() else { return }
             for a in daemonAlarms where a.state == .alerting && self.appAlarmID(for: a.id) == appID {
-                AlarmDiagnostics.log("Stopping alerting daemon registration [\(a.id.uuidString.prefix(8))] for app alarm \(appID.uuidString.prefix(8))")
                 try? self.manager.stop(id: a.id)
             }
         }
@@ -448,28 +443,22 @@ final class AlarmKitScheduler {
                 // strength of a failed read is the one way this code can eat
                 // an alarm.
                 guard let daemonList = await Self.daemonAlarms() else {
-                    AlarmDiagnostics.log("Scheduled \(label) as [\(kitID.uuidString.prefix(8))] (verification read failed — trusting schedule())")
                     return kitID
                 }
                 if daemonList.contains(where: { $0.id == kitID }) {
-                    AlarmDiagnostics.log("Scheduled \(label) as [\(kitID.uuidString.prefix(8))] ✓ verified in daemon")
                     return kitID
                 }
                 // Definitively absent after a "successful" call. On the FINAL
                 // attempt, keep the unverified registration anyway — the read
                 // may be stale, and a possibly-live registration beats none.
                 if attempt == attempts {
-                    AlarmDiagnostics.log("⚠️ \(label) as [\(kitID.uuidString.prefix(8))] not visible in daemon after final attempt — KEEPING it (read may be stale)")
                     return kitID
                 }
                 try? manager.cancel(id: kitID)
-                AlarmDiagnostics.log("Attempt \(attempt)/\(attempts) — schedule returned but didn't land for \(label); retrying")
             } catch {
-                AlarmDiagnostics.log("Attempt \(attempt)/\(attempts) FAILED for \(label) — \(error)")
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        AlarmDiagnostics.log("❌ EXHAUSTED retries — \(label) could not be (re)scheduled")
         return nil
     }
 
@@ -547,7 +536,6 @@ final class AlarmKitScheduler {
         // entry for an enabled alarm even after a one-off fires; `rearms`
         // covers stopping a re-arm whose original entry has since rolled.)
         guard registrations[appID] != nil || rearms[appID] != nil else {
-            AlarmDiagnostics.log("Stop-slide re-arm IGNORED — alarm \(appID.uuidString.prefix(8)) is no longer tracked")
             return
         }
         await rearm(appID: appID, after: rearmDelay, label: "re-arm")
@@ -633,7 +621,6 @@ final class AlarmKitScheduler {
             schedule: .fixed(fire)
         ) else {
             // The new guard never landed — keep the old chain untouched.
-            AlarmDiagnostics.log("⚠️ \(label) for \(appID.uuidString.prefix(8)) failed to land — keeping the previous chain")
             return
         }
 
@@ -694,14 +681,7 @@ final class AlarmKitScheduler {
                 _ = try await manager.schedule(id: kitID, configuration: config)
                 ids.append(kitID)
             } catch {
-                AlarmDiagnostics.log("⚠️ chain member \(i)/\(Self.chainSize) FAILED for \(label) — \(error)")
             }
-        }
-        if let daemonIDs = (await Self.daemonAlarms()).map({ Set($0.map(\.id)) }) {
-            let landed = ids.filter { daemonIDs.contains($0) }.count
-            AlarmDiagnostics.log("Chain tail for \(appID.uuidString.prefix(8)): \(landed)/\(Self.chainSize) verified in daemon")
-        } else if !ids.isEmpty {
-            AlarmDiagnostics.log("Chain tail for \(appID.uuidString.prefix(8)): \(ids.count)/\(Self.chainSize) scheduled (verification read failed — trusting schedule())")
         }
         return ids
     }
@@ -770,7 +750,6 @@ final class AlarmKitScheduler {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized else {
-            AlarmDiagnostics.log("⚠️ notifications not authorized — unlocked-screen re-rings will be vibration-only (AlarmKit limitation)")
             return
         }
         let content = volleyContent(appID: appID)
@@ -822,50 +801,10 @@ final class AlarmKitScheduler {
         lastBurstRefresh.removeValue(forKey: appID)
         cancelVolley(appID: appID)
         guard let chain = rearms.removeValue(forKey: appID), !chain.isEmpty else { return }
-        AlarmDiagnostics.log("Cancelled re-arm/guard chain (\(chain.count) registrations) for alarm \(appID.uuidString.prefix(8))")
         for kitID in chain {
             try? manager.cancel(id: kitID)
         }
         saveState()
-    }
-
-    // MARK: - Diagnostics
-
-    /// Human-readable, READ-ONLY dump of what the daemon and the app's maps
-    /// hold right now — the ground truth behind "will my alarm ring?". Shown
-    /// in Settings → Alarm Diagnostics.
-    func debugSnapshot(alarms: [Alarm]) async -> [String] {
-        loadState()
-        var lines: [String] = []
-        lines.append("Authorization: \(manager.authorizationState)")
-
-        // Off-main daemon read — see `daemonAlarms()`.
-        guard let daemonAlarms = await Self.daemonAlarms() else {
-            lines.append("⚠️ Could not read the daemon's alarm list")
-            return lines
-        }
-        let daemonIDs = Set(daemonAlarms.map(\.id))
-
-        for alarm in alarms {
-            guard alarm.isEnabled else {
-                lines.append("○ \(alarm.displayTime) (\(alarm.repeatSummary)) — disabled")
-                continue
-            }
-            if let reg = registrations[alarm.id], daemonIDs.contains(reg.kitID) {
-                lines.append("✅ \(alarm.displayTime) (\(alarm.repeatSummary)) — live in daemon [\(reg.kitID.uuidString.prefix(8))]")
-            } else {
-                lines.append("❌ \(alarm.displayTime) (\(alarm.repeatSummary)) — enabled but NOT registered — WILL NOT RING")
-            }
-        }
-
-        // Anything else the daemon holds for this app: re-arms/guards, or
-        // unrecognized leftovers.
-        let registeredIDs = Set(registrations.values.map(\.kitID))
-        for d in daemonAlarms where !registeredIDs.contains(d.id) {
-            let role = rearms.values.contains(where: { $0.contains(d.id) }) ? "re-arm / guard chain" : "unrecognized (orphan?)"
-            lines.append("• extra daemon registration [\(d.id.uuidString.prefix(8))] — \(role), state: \(d.state)")
-        }
-        return lines
     }
 
     // MARK: - Helpers
@@ -913,7 +852,6 @@ struct RearmOnStopIntent: LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AlarmDiagnostics.log("Lock-screen 'Do workout' slide used for alarm \(alarmID.prefix(8)) — re-arming + opening challenge")
         if let id = UUID(uuidString: alarmID) {
             await AlarmKitScheduler.shared.rearmAfterStop(alarmID: id)
             UserDefaults.standard.set(alarmID, forKey: AlarmKitScheduler.pendingChallengeKey)

@@ -80,6 +80,23 @@ final class StatsStore: ObservableObject {
         save()
     }
 
+    /// Sentinel `alarmID` for free workouts (started from the alarm list's
+    /// workout button, no alarm ringing). They count toward pushup totals,
+    /// days completed and the streak exactly like alarm sessions, but are
+    /// left out of the completion rate (nothing "fired", so nothing to miss).
+    nonisolated static let freeWorkoutID = UUID(uuidString: "00000000-0000-0000-0000-00000000F4EE")!
+
+    /// Log a finished free workout as an already-completed session. Never
+    /// touches the open (ringing) alarm event.
+    func logFreeWorkout(reps: Int, at date: Date = Date()) {
+        guard reps > 0 else { return }
+        var event = AlarmEvent(alarmID: Self.freeWorkoutID, firedAt: date)
+        event.completedAt = date
+        event.repsDone = reps
+        events.append(event)
+        save()
+    }
+
     /// Store the form report for the session that just ended.
     func saveFormReport(_ report: FormReport) {
         formReports.append(report)
@@ -87,9 +104,6 @@ final class StatsStore: ObservableObject {
         do {
             defaults.set(try JSONEncoder().encode(formReports), forKey: formHistoryKey)
         } catch {
-#if DEBUG
-            print("StatsStore: failed to save form reports — \(error)")
-#endif
         }
     }
 
@@ -147,13 +161,17 @@ final class StatsStore: ObservableObject {
         let today = Calendar.current.startOfDay(for: Date())
         if let derived, derived.day == today { return derived }
         let completed = events.filter(\.isCompleted)
+        // Completion rate is about ALARMS: free workouts never "fire", so
+        // they're excluded from both sides of the ratio.
+        let alarmEvents = events.filter { $0.alarmID != Self.freeWorkoutID }
+        let alarmCompleted = alarmEvents.reduce(0) { $0 + ($1.isCompleted ? 1 : 0) }
         var totals: [Date: Int] = [:]
         for event in completed { totals[event.day, default: 0] += event.repsDone }
         let days = Set(totals.keys)
         let d = Derived(
             completedEvents: completed,
             totalPushups: completed.reduce(0) { $0 + $1.repsDone },
-            completionRate: events.isEmpty ? 0 : Double(completed.count) / Double(events.count),
+            completionRate: alarmEvents.isEmpty ? 0 : Double(alarmCompleted) / Double(alarmEvents.count),
             dailyPushups: totals,
             currentStreak: Self.currentStreak(days: days),
             bestStreak: Self.bestStreak(days: days),
@@ -166,7 +184,8 @@ final class StatsStore: ObservableObject {
 
     var totalPushups: Int { stats.totalPushups }
 
-    /// Completed ÷ fired, in 0...1. Zero when nothing has fired yet.
+    /// Completed ÷ fired alarms, in 0...1 (free workouts excluded). Zero when
+    /// nothing has fired yet.
     var completionRate: Double { stats.completionRate }
 
     /// Total pushups done per calendar day (keyed by start-of-day).
@@ -232,9 +251,6 @@ final class StatsStore: ObservableObject {
             let data = try JSONEncoder().encode(events)
             defaults.set(data, forKey: storageKey)
         } catch {
-#if DEBUG
-            print("StatsStore: failed to save — \(error)")
-#endif
         }
     }
 
@@ -251,9 +267,6 @@ final class StatsStore: ObservableObject {
         do {
             events = try JSONDecoder().decode([AlarmEvent].self, from: data)
         } catch {
-#if DEBUG
-            print("StatsStore: failed to load — \(error)")
-#endif
         }
     }
 }

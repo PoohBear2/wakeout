@@ -3,22 +3,21 @@ import UIKit
 import AVFoundation
 import UserNotifications
 
-/// Tracks the permissions core features depend on — alarms (AlarmKit), the
-/// camera, and notifications. None of them blocks the app: a missing
-/// permission surfaces as an informational banner on the alarm list and as
-/// an in-context explanation at the moment the related feature is used
-/// (App Review guideline 5.1.1(iv)).
+/// Tracks the permissions core features depend on — alarms (AlarmKit) and
+/// the camera. Neither blocks the app: a missing permission surfaces as an
+/// informational banner on the alarm list and as an in-context explanation
+/// at the moment the related feature is used (App Review guideline
+/// 5.1.1(iv)).
 ///
-/// Notifications are optional for using the app (guideline 4.5.4) but are
-/// part of the alarm system — the audible re-ring channel while the phone
-/// is unlocked — so their absence is surfaced on the banner too.
+/// Notifications are optional (guideline 4.5.4) and are NOT tracked here:
+/// they're asked for once in onboarding and again only when the user turns
+/// a reminder on in Settings, never nagged about on the alarm list.
 @MainActor
 final class PermissionsChecker: ObservableObject {
     @Published private(set) var alarms = true
     @Published private(set) var camera = true
-    @Published private(set) var notifications = true
 
-    var allGranted: Bool { alarms && camera && notifications }
+    var allGranted: Bool { alarms && camera }
 
     /// Re-read all statuses. Cheap; called on appear and on every
     /// foreground activation (including returning from Settings or from a
@@ -26,13 +25,6 @@ final class PermissionsChecker: ObservableObject {
     func refresh() async {
         camera = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
         alarms = Self.alarmKitAuthorized
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        notifications = settings.authorizationStatus == .authorized
-            || settings.authorizationStatus == .provisional
-        // Keep the "can still prompt" flag in step with the status: after a
-        // denial the banner must offer "Open Settings", not a dead
-        // "Allow Access" button.
-        notificationsUndetermined = settings.authorizationStatus == .notDetermined
     }
 
     /// Show the system prompt for anything it hasn't asked about yet.
@@ -44,7 +36,6 @@ final class PermissionsChecker: ObservableObject {
         if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
             _ = await AVCaptureDevice.requestAccess(for: .video)
         }
-        _ = await Self.requestNotificationsIfUndetermined()
         // Prompts AlarmKit if undetermined, and re-registers alarms on grant.
         await AlarmEngine.shared.refreshPermission()
         await refresh()
@@ -76,10 +67,6 @@ final class PermissionsChecker: ObservableObject {
         return false
     }
 
-    /// Updated by every `refresh()`; the notification status API is async,
-    /// so the banner reads this snapshot.
-    @Published private(set) var notificationsUndetermined = false
-
     private static func notificationsUndeterminedNow() async -> Bool {
         await UNUserNotificationCenter.current()
             .notificationSettings().authorizationStatus == .notDetermined
@@ -101,13 +88,14 @@ final class PermissionsChecker: ObservableObject {
     }
 }
 
-/// Non-blocking banner shown on the alarm list when alarm, camera, or
-/// notification access is missing.
+/// Non-blocking banner shown on the alarm list when alarm or camera access
+/// is missing.
 ///
 /// Minimal reading, maximal glance: each missing permission is its OWN
 /// little card — soft tinted fill, hairline gradient border, emoji chip,
 /// a three-word title and a few-word subtitle — stacked above a single
-/// gradient action: the system prompt when it's still available, otherwise
+/// gradient action: a neutral "Continue" that shows the system prompt when
+/// it's still available (never "Allow" — guideline 5.1.1(iv)), otherwise
 /// an explicit, user-initiated "Open Settings". The rest of the app stays
 /// fully usable behind it.
 struct PermissionsBanner: View {
@@ -118,7 +106,6 @@ struct PermissionsBanner: View {
     private var canPromptInApp: Bool {
         (!permissions.camera && permissions.cameraUndetermined)
             || (!permissions.alarms && permissions.alarmsUndetermined)
-            || (!permissions.notifications && permissions.notificationsUndetermined)
     }
 
     var body: some View {
@@ -139,10 +126,6 @@ struct PermissionsBanner: View {
                         permissionBox("📷", L("Camera is off"),
                                       L("Pushups can’t be counted"))
                     }
-                    if !permissions.notifications {
-                        permissionBox("🔔", L("Notifications are off"),
-                                      L("No motivation, less reliable ringing"))
-                    }
                 }
 
                 Button {
@@ -152,7 +135,7 @@ struct PermissionsBanner: View {
                         PermissionsChecker.openSettings()
                     }
                 } label: {
-                    Text(canPromptInApp ? L("Allow Access") : L("Open Settings"))
+                    Text(canPromptInApp ? L("Continue") : L("Open Settings"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)

@@ -46,9 +46,6 @@ final class RingtonePlayer: NSObject {
             try session.setCategory(.playback, mode: .default, options: [.duckOthers])
             try session.setActive(true)
         } catch {
-#if DEBUG
-            print("RingtonePlayer: failed to activate audio session — \(error)")
-#endif
         }
     }
 
@@ -59,9 +56,6 @@ final class RingtonePlayer: NSObject {
             try AVAudioSession.sharedInstance()
                 .setActive(false, options: [.notifyOthersOnDeactivation])
         } catch {
-#if DEBUG
-            print("RingtonePlayer: failed to deactivate audio session — \(error)")
-#endif
         }
     }
 
@@ -84,9 +78,6 @@ final class RingtonePlayer: NSObject {
         stopPreview()
         activateSession()
         guard let url = Self.url(forFile: fileName) ?? Self.url(forFile: AlarmSound.default.fileName) else {
-#if DEBUG
-            print("RingtonePlayer: ringtone file missing from bundle: \(fileName)")
-#endif
             return
         }
         do {
@@ -98,9 +89,6 @@ final class RingtonePlayer: NSObject {
             ringPlayer = player
             isRinging = true
         } catch {
-#if DEBUG
-            print("RingtonePlayer: failed to start ringtone — \(error)")
-#endif
         }
     }
 
@@ -137,9 +125,6 @@ final class RingtonePlayer: NSObject {
         stopPreview()
         activateSession()
         guard let url = Self.url(forFile: fileName) else {
-#if DEBUG
-            print("RingtonePlayer: preview file missing from bundle: \(fileName)")
-#endif
             return
         }
         do {
@@ -150,9 +135,6 @@ final class RingtonePlayer: NSObject {
             player.play()
             previewPlayer = player
         } catch {
-#if DEBUG
-            print("RingtonePlayer: failed to preview — \(error)")
-#endif
         }
     }
 

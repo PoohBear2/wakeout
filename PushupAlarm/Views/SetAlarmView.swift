@@ -6,7 +6,7 @@ import SwiftUI
 ///
 /// Milestone 5: the Sound section is backed by the real `AlarmSound` library with
 /// tap-to-preview. Milestone 6: non-Classic sounds are locked for free users and
-/// tapping one opens the paywall.
+/// tapping one opens the paywall; free users keep one wake-up alarm at a time.
 struct SetAlarmView: View {
     @EnvironmentObject private var store: AlarmStore
     @EnvironmentObject private var storeManager: StoreManager
@@ -111,7 +111,7 @@ struct SetAlarmView: View {
                 // Changing the tier suggests its default rep count.
                 pushupCount = newValue.defaultReps
             }
-            .sheet(isPresented: $showingLimitPaywall) { PaywallView() }
+            .sheet(isPresented: $showingLimitPaywall) { PaywallView(context: .general) }
         }
     }
 
@@ -139,6 +139,7 @@ struct SetAlarmView: View {
                 return
             }
             store.add(alarm)
+            Analytics.logOnce(.firstAlarmSet, ["reps": alarm.pushupCount])
         } else {
             store.update(alarm)
         }

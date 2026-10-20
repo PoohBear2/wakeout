@@ -1,3 +1,94 @@
+# v4.5 hands on the floor (Oct 2026)
+
+Field report: "air pushups" — hands held up off the floor, arms bending —
+counted. The floor-band rule (wrists in the lower half of the frame, y ≤
+0.55 normalized) was only checked once, at alignment; after that any
+elbow swing with the hands roughly still passed. Now every endpoint frame
+(bottom, top, and the forearm-only top) must ALSO satisfy:
+
+- wrists still in the floor band (y ≤ 0.55), and
+- wrists below the elbows (`elbowLift > 0`) — hands planted under the
+  body, not held up in front of it.
+
+Both already hold on every honest rep with the phone on the floor, so no
+threshold was tightened; the checks are simply applied throughout the rep
+instead of only at the start. Note the limit of a single head-on camera:
+hands hovering a centimetre above the floor in a genuine plank are
+geometrically identical to hands on it and cannot be told apart.
+
+---
+
+# v4.4 robustness (Oct 2026)
+
+Field report (another person's phone): both arms plainly in view, the bottom
+registered, the top never did; at other distances the arms weren't tracked at
+all. Two root causes, both fixed in `PushupDetector.swift`:
+
+1. **Distance.** The whole frame was letterboxed into MoveNet's 256×256
+   input, so a user a couple of metres back was a few dozen pixels tall and
+   the arm joints fell below the confidence gate. `FrameProcessor` now runs
+   Google's reference **person crop**: once both elbows are found, each
+   following frame is cropped to a square around the arm joints (2.2× their
+   bounding box, never under half the short edge, centre eased 50 % per
+   frame) before inference, so the user fills the model input at any
+   distance. The crop may overhang the frame (padded black) so cut-off
+   shoulders have room to be placed; 8 consecutive misses release it back to
+   the full frame.
+2. **The top with the phone close.** Pushing back up lifts the shoulders and
+   head out of the top of the frame, and a frame without both shoulders was
+   unjudgeable. New rule: **the BOTTOM needs the body in view; the TOP needs
+   only straight arms.**
+   - Shoulders MoveNet places up to 0.45 (normalized) outside the frame are
+     accepted at confidence ≥ 0.18 (they're extrapolated — the padded crop
+     gives the model room) and used for the elbow angle; the shoulder-travel
+     anti-cheat ratios are skipped on such frames (the height is a guess).
+   - With no usable shoulders at all, a **forearm-only top** applies while
+     waiting for the top: both forearms within 22° of vertical (|outward
+     tilt| — elbow straight above its wrist, no flare), elbow-above-wrist
+     height ≥ 1.25× its value at the confirmed bottom, hands within the
+     drift allowance. The same test is the fallback when the shoulders were
+     extrapolated and the guessed angle fails.
+   - Wrists: confidence gate 0.3 → 0.22 (hands blend into the floor) and may
+     sit 0.04 outside the bottom edge. Elbows keep the strict in-frame rule
+     and the 0.3 gate.
+
+Anti-cheat loosened so it can't eat honest reps: hand drift 0.6 → 1.0
+shoulder-widths; shoulder travel 0.85×/1.15× → 0.93×/1.05× (perspective near
+the phone shrinks the travel to almost nothing), and waived entirely when the
+rep's own elbow swing is ≥ 45°. Phone motion: 0.5 rad/s, 0.2 g → 0.9 rad/s,
+0.35 g, 0.4 s settle; a brief bump only pauses judging — only a run of
+movement ≥ 0.8 s (handling the phone) or a violent spike (> 3 rad/s / 1 g)
+voids the half-finished rep.
+
+Debug console (`PUSHUP`) now also prints the active crop, "forearms-only"
+frames, the forearm tilt, and — whenever the angle says an endpoint but the
+body check refuses it — WHY (hands moved / shoulders travelled too little /
+forearm numbers).
+
+---
+
+# v4.3 anti-cheat (Oct 2026)
+
+Field report: holding the phone and shaking it, or just bending the arms
+without doing a pushup, could still count reps — the elbow angle was the only
+signal, and MoveNet hallucinates bent/straight arms on blurred frames. An
+endpoint frame now must ALSO pass:
+
+1. **Phone still** — CoreMotion rotation ≤ 0.5 rad/s and user acceleration
+   ≤ 0.2 g (0.5 s settle). Moving the phone mid-count voids the half rep and
+   returns to alignment (earned reps kept). Pill shows "Keep the phone still".
+2. **Hands planted** — wrist midpoint within 0.6 shoulder-widths of where it
+   was at the last top.
+3. **Shoulders travel** — shoulder-to-wrist image height ≤ 0.85× the last
+   top's at the bottom, and ≥ 1.15× the bottom's back at the top (real
+   half-depth reps head-on land around 0.3–0.6×).
+
+Also: MoveNet keypoint confidence gate raised 0.15 → 0.3, and the model now
+gets a letterboxed (aspect-correct) square instead of a frame stretched to
+1:1, matching Google's reference preprocessing.
+
+---
+
 # Pushup Detection Protocol v4 — silhouette-guided, front-facing
 
 Detection v4 (Aug 2026) replaces both the hand-rolled elbow-angle machine (v2)

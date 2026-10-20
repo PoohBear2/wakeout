@@ -16,8 +16,9 @@ final class AlarmStore: ObservableObject {
     /// The engine wires this up to re-sync the scheduled notifications.
     var onAlarmsChanged: (([Alarm]) -> Void)?
 
-    /// The wake-up alarms — what the alarm list shows and what the free
-    /// tier counts. (The bedtime alarm lives in Settings.)
+    /// The wake-up alarms — what the alarm list shows. (The bedtime alarm
+    /// lives in Settings.)
+
     var wakeAlarms: [Alarm] { alarms.filter { !$0.isBedtime } }
 
     /// The single bedtime alarm, if bedtime pushups are on.
@@ -67,9 +68,6 @@ final class AlarmStore: ObservableObject {
             let data = try JSONEncoder().encode(alarms)
             defaults.set(data, forKey: storageKey)
         } catch {
-#if DEBUG
-            print("AlarmStore: failed to save alarms — \(error)")
-#endif
         }
         onAlarmsChanged?(alarms)
     }
@@ -79,9 +77,6 @@ final class AlarmStore: ObservableObject {
         do {
             alarms = try JSONDecoder().decode([Alarm].self, from: data)
         } catch {
-#if DEBUG
-            print("AlarmStore: failed to load alarms — \(error)")
-#endif
         }
     }
 }
