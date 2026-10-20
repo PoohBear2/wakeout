@@ -7,12 +7,12 @@ import UserNotifications
 /// Handles all in-app purchases with StoreKit 2 (Milestone 6).
 ///
 /// Two auto-renewing subscriptions (one group) unlock the **Pro** entitlement:
-///   • **yearly** ($29.99/yr) — the hero plan, with a **7-day free trial**
+///   • **yearly** ($17.99/yr in the US, 50% off monthly) — the hero plan, with a **7-day free trial**
 ///     (an introductory offer configured in App Store Connect; the paywall
 ///     reads it from StoreKit and only shows it to eligible users), and
-///   • **monthly** ($4.99/mo).
+///   • **monthly** ($2.99/mo in the US). Every storefront has its own price set in App Store Connect (e.g. ₹99 / ₹599 in India); the app never hardcodes one.
 /// Plus the **lifetime** non-consumable — pay once, Pro forever (price set
-/// in App Store Connect; early buyers paid a $9.99 Founder's price and keep
+/// in App Store Connect, $34.99 in the US since Oct 2026; early buyers paid a $9.99 Founder's price and keep
 /// it, of course).
 /// A user is Pro if they own the lifetime OR have an active subscription.
 ///

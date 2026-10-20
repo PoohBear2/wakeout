@@ -22,16 +22,16 @@ enum PaywallContext: String, Identifiable {
 
 /// The paywall (Milestone 6, trial + contexts in Milestone 13).
 ///
-/// Leads with the **yearly** subscription ($29.99/yr) as the hero — with its
+/// Leads with the **yearly** subscription ($17.99/yr in the US; 50% off twelve months of monthly) as the hero — with its
 /// **7-day free trial** when StoreKit says the user is eligible — the
-/// **monthly** plan ($4.99/mo) as the low-commitment option, and a
+/// **monthly** plan ($2.99/mo in the US) as the low-commitment option, and a
 /// **lifetime** one-time purchase for people who hate subscriptions.
 /// Prices come from StoreKit (`displayPrice`); a dash is shown until products
 /// have loaded. The yearly card's "SAVE n%" badge and per-month breakdown are
 /// computed from the live prices, so they stay right in every storefront and
 /// after any price change in App Store Connect.
 ///
-/// App Review (3.1.2): the amount actually billed ("$29.99 / yr") is the most
+/// App Review (3.1.2): the amount actually billed ("$17.99 / yr") is the most
 /// prominent price on each card; the per-month equivalent is secondary.
 ///
 /// Always a closable sheet. Once the free alarm is used up
