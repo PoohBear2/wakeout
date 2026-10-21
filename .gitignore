@@ -38,3 +38,6 @@ xcuserdata/
 # The marketing site is its own git repo (site/.git) — keep it out of this one
 # until it is turned into a submodule.
 site/
+
+# Xcode "Export" folders from the Distribute App sheet (IPA + Packaging.log)
+PushupAlarm 20*/

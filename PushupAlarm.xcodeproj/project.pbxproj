@@ -9,9 +9,9 @@
 /* Begin PBXBuildFile section */
 		53746DD9302CCBB900AA4B5C /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 53746DD8302CCBB900AA4B5C /* WidgetKit.framework */; };
 		53746DDB302CCBB900AA4B5C /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 53746DDA302CCBB900AA4B5C /* SwiftUI.framework */; };
+		53746DE8302CCBBA00AA4B5C /* PushupWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 53746DD6302CCBB900AA4B5C /* PushupWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		5A000000000000000000F005 /* FirebaseAnalytics in Frameworks */ = {isa = PBXBuildFile; productRef = 5A000000000000000000F003 /* FirebaseAnalytics */; };
 		5A000000000000000000F006 /* RevenueCat in Frameworks */ = {isa = PBXBuildFile; productRef = 5A000000000000000000F004 /* RevenueCat */; };
-		53746DE8302CCBBA00AA4B5C /* PushupWidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 53746DD6302CCBB900AA4B5C /* PushupWidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -391,7 +391,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.5;
+				MARKETING_VERSION = 2.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jerryzhou.PushupAlarm;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -416,7 +416,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.5;
+				MARKETING_VERSION = 2.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jerryzhou.PushupAlarm;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -444,7 +444,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5;
+				MARKETING_VERSION = 2.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jerryzhou.PushupAlarm.PushupWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -476,7 +476,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 2.5;
+				MARKETING_VERSION = 2.6;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jerryzhou.PushupAlarm.PushupWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
