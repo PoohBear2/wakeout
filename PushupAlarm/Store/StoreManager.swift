@@ -32,15 +32,23 @@ final class StoreManager: ObservableObject {
     static let shared = StoreManager()
 
     enum ProductID {
+        /// The INTRO-PRICE yearly plan ($17.99/yr): offered only while the
+        /// onboarding offer window is open (`onboardingOfferActive`).
         static let yearly   = "com.jerryzhou.PushupAlarm.pro.yearly"
+        /// The regular yearly plan ($29.99/yr) — what everyone sees once the
+        /// onboarding window has closed. A separate product rather than a
+        /// price change so existing subscribers are never repriced.
+        static let yearlyStandard = "com.jerryzhou.PushupAlarm.pro.yearly.standard"
         static let monthly  = "com.jerryzhou.PushupAlarm.pro.monthly"
         /// One-time purchase, Pro forever.
         static let lifetime = "com.jerryzhou.PushupAlarm.pro.lifetime"
         /// What the paywall sells.
-        static let forSale: [String] = [yearly, monthly, lifetime]
-        static let subscriptions: Set<String> = [yearly, monthly]
+        /// Lifetime is no longer sold (Milestone 14) — it stays in `all` so
+        /// people who bought it keep Pro.
+        static let forSale: [String] = [yearly, yearlyStandard, monthly]
+        static let subscriptions: Set<String> = [yearly, yearlyStandard, monthly]
         /// Everything that grants Pro (including the legacy lifetime).
-        static let all: [String] = [yearly, monthly, lifetime]
+        static let all: [String] = [yearly, yearlyStandard, monthly, lifetime]
     }
 
     // MARK: - Gating rules (single source of truth)
@@ -56,7 +64,7 @@ final class StoreManager: ObservableObject {
     /// Two, not one: the second morning is where the habit (and the
     /// decision to pay) actually forms, and the count is shown to the
     /// user at every step so the paywall never surprises them.
-    static let freeAlarmLimit = 2
+    static var freeAlarmLimit: Int { RemoteConfig.shared.freeAlarmLimit }
 
     /// How many wake-up alarms a free user may keep at once. (The bedtime
     /// alarm lives in Settings and doesn't count toward this.)
@@ -161,7 +169,64 @@ final class StoreManager: ObservableObject {
     /// When the current trial converts to paid (nil outside a trial).
     @Published private(set) var trialEndsAt: Date?
 
-    var yearly: Product?   { products.first { $0.id == ProductID.yearly } }
+    /// A win-back offer (configured in App Store Connect ▸ the yearly
+    /// subscription ▸ Win-back Offers) that StoreKit says this lapsed
+    /// subscriber is eligible for. Nil for everyone else. The paywall
+    /// swaps its yearly card for the discounted price when this is set.
+    var winBackOffer: Product.SubscriptionOffer? {
+        guard hasEverBeenPro, !isPro else { return nil }
+        return yearlyStandard?.subscription?.winBackOffers.first
+            ?? yearly?.subscription?.winBackOffers.first
+    }
+
+    /// How many times a paywall has been closed without a purchase.
+    var paywallDismissals: Int {
+        UserDefaults.standard.integer(forKey: AppSettings.paywallDismissals)
+    }
+    func notePaywallDismissed() {
+        UserDefaults.standard.set(paywallDismissals + 1, forKey: AppSettings.paywallDismissals)
+    }
+
+    // MARK: - Onboarding intro price (limited-time, enforced)
+
+    /// When the intro price stops being offered on this install. Set the
+    /// first time the onboarding paywall appears; never extended. Nil until
+    /// then. The deadline is REAL: after it, `yearly` resolves to the
+    /// standard-price product and the intro product is never sold again
+    /// here — a "limited time" offer that isn't is a 3.1.1 / FTC problem.
+    private static let onboardingOfferExpiresKey = "onboardingOffer.expiresAt"
+    @Published private(set) var onboardingOfferExpiresAt: Date? =
+        UserDefaults.standard.object(forKey: "onboardingOffer.expiresAt") as? Date
+
+    /// Open the window once (idempotent). Length comes from remote config.
+    func startOnboardingOfferIfNeeded() {
+        guard onboardingOfferExpiresAt == nil else { return }
+        let ends = Date().addingTimeInterval(TimeInterval(RemoteConfig.shared.onboardingOfferMinutes * 60))
+        onboardingOfferExpiresAt = ends
+        UserDefaults.standard.set(ends, forKey: Self.onboardingOfferExpiresKey)
+    }
+
+    /// True while the intro price is still on the table. Never true before
+    /// the window has been opened (a user who somehow reaches a paywall
+    /// before onboarding sees the standard price).
+    var onboardingOfferActive: Bool {
+        guard let ends = onboardingOfferExpiresAt else { return false }
+        return Date() < ends
+    }
+
+    /// The intro-price product, only while the window is open.
+    var yearlyIntro: Product? {
+        onboardingOfferActive ? products.first { $0.id == ProductID.yearly } : nil
+    }
+    /// The regular-price yearly product.
+    var yearlyStandard: Product? { products.first { $0.id == ProductID.yearlyStandard } }
+
+    /// The yearly plan the paywall sells right now: intro price while the
+    /// window is open, standard price after. Deliberately NO fallback to
+    /// the intro product once the window has closed — if the standard
+    /// product hasn't loaded, the yearly card shows a dash rather than
+    /// quietly re-offering the "expired" price.
+    var yearly: Product? { yearlyIntro ?? yearlyStandard }
     var monthly: Product?  { products.first { $0.id == ProductID.monthly } }
     var lifetime: Product? { products.first { $0.id == ProductID.lifetime } }
 
@@ -231,9 +296,11 @@ final class StoreManager: ObservableObject {
 
     /// Attempt to buy a product. Returns true if the user is now Pro.
     @discardableResult
-    func purchase(_ product: Product) async -> Bool {
+    func purchase(_ product: Product, winBack: Product.SubscriptionOffer? = nil) async -> Bool {
         do {
-            let result = try await product.purchase()
+            var options: Set<Product.PurchaseOption> = []
+            if let winBack { options.insert(.winBackOffer(winBack)) }
+            let result = try await product.purchase(options: options)
             switch result {
             case .success(let verification):
                 let transaction = try checkVerified(verification)
@@ -241,7 +308,8 @@ final class StoreManager: ObservableObject {
                 await refreshEntitlements()
                 let startedTrial = transaction.offer?.type == .introductory
                 Analytics.log(startedTrial ? .trialStarted : .purchased,
-                              ["product": product.id])
+                              ["product": product.id,
+                               "win_back": transaction.offer?.type == .winBack])
                 if startedTrial, let ends = transaction.expirationDate {
                     scheduleTrialReminder(trialEndsAt: ends)
                 }

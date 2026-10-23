@@ -29,9 +29,13 @@ struct CelebrationInfo: Identifiable, Equatable {
 /// (lower-stakes moments), and once per version.
 enum RatingPrompt {
     private static let askedVersionKey = "ratingPrompt.askedVersion"
-    static let minimumCompletedAlarms = 2
+    /// One past the free limit: the last free alarm's celebration is
+    /// followed by the post-alarm paywall, and two asks in a row at the
+    /// best moment in the app cannibalise each other. Ask on the first
+    /// alarm AFTER they've converted instead.
+    @MainActor static var minimumCompletedAlarms: Int { StoreManager.freeAlarmLimit + 1 }
 
-    static func shouldAsk(completedAlarms: Int) -> Bool {
+    @MainActor static func shouldAsk(completedAlarms: Int) -> Bool {
         guard completedAlarms >= minimumCompletedAlarms else { return false }
         return UserDefaults.standard.string(forKey: askedVersionKey) != currentVersion
     }

@@ -36,6 +36,7 @@ struct PushupAlarmApp: App {
                 .environmentObject(storeManager)
                 .environmentObject(engine)
                 .environmentObject(l10n)
+                .environmentObject(RemoteConfig.shared)
                 // Every date/time/number formatter in the tree follows the
                 // in-app language (charts, pickers, relative dates), not the
                 // device language — otherwise one screen mixes both.
@@ -46,6 +47,7 @@ struct PushupAlarmApp: App {
                 // screen (materials, blurs, the animated orb, a List) made
                 // the second and later toggles lag visibly.
                 .task { await storeManager.start() }
+                .task { await RemoteConfig.shared.refresh() }
                 .onAppear { AppTheme.apply(appTheme) }
                 .onChange(of: appTheme) { _, value in AppTheme.apply(value) }
                 .onChange(of: scenePhase) { _, phase in

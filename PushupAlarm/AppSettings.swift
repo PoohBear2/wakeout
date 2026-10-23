@@ -35,6 +35,14 @@ enum AppSettings {
     static let onboarded = "onboarded.v1"
     /// Has the post-onboarding paywall been shown? (once per install)
     static let onboardingPaywallShown = "onboardingPaywallShown.v1"
+    /// Onboarding quiz answers (Milestone 14). The wake time pre-fills the
+    /// first alarm; the rest personalise the "your plan" page and the paywall.
+    static let quizWakeHour    = "onboarding.quiz.wakeHour"
+    static let quizWakeMinute  = "onboarding.quiz.wakeMinute"
+    static let quizSnoozes     = "onboarding.quiz.snoozes"
+    static let quizGoal        = "onboarding.quiz.goal"
+    /// Times the user has closed a paywall without buying (all contexts).
+    static let paywallDismissals = "paywall.dismissals"
     /// "system" until the user first taps the theme toggle; then "light"/"dark".
     static let appTheme = "appTheme"
     /// `UserDefaults.standard` key the lock-screen "Do workout" App Intent

@@ -118,7 +118,9 @@ struct ContentView: View {
                     await permissions.refresh()
                 }
                 // The onboarding paywall: free alarm explained, trial
-                // offered, always closable. Once per install.
+                // offered, always closable. Once per install. Normally
+                // already shown INSIDE onboarding (before the permission
+                // prompts); this is the remote-config fallback placement.
                 if !onboardingPaywallShown, !storeManager.isPro {
                     onboardingPaywallShown = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
@@ -331,7 +333,7 @@ struct ContentView: View {
             if storeManager.canAddAlarm(currentCount: store.wakeAlarms.count) {
                 editorTarget = .new
             } else {
-                paywall = .general
+                paywall = .secondAlarm
             }
         }
     }
@@ -356,38 +358,62 @@ struct ContentView: View {
     private var freeTierBanner: some View {
         if !storeManager.isPro {
             let locked = storeManager.isLocked
-            Button { paywall = locked ? .locked : .general } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: locked ? "lock.fill" : "gift.fill")
-                        .foregroundStyle(locked ? Color.orange : Theme.accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(freeTierTitle)
-                            .font(.subheadline.weight(.semibold))
-                        Text(freeTierSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+            // Re-renders every second while the intro-price window is open
+            // (for the countdown and so the banner changes the instant it
+            // ends); otherwise a single static render.
+            TimelineView(.periodic(from: .now, by: storeManager.onboardingOfferActive ? 1 : 3600)) { tl in
+                let introEnds = storeManager.onboardingOfferExpiresAt.flatMap { $0 > tl.date ? $0 : nil }
+                Button { paywall = locked ? .locked : .general } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: locked ? "lock.fill" : (introEnds != nil ? "timer" : "gift.fill"))
+                            .foregroundStyle(locked ? Color.orange : (introEnds != nil ? Color.orange : Theme.accent))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(freeTierTitle)
+                                .font(.subheadline.weight(.semibold))
+                            if let introEnds, !locked {
+                                Text(introCountdownLine(until: introEnds, now: tl.date))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                    .monospacedDigit()
+                            } else {
+                                Text(freeTierSubtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Text(introEnds != nil ? L("Claim") : (storeManager.offersTrial ? L("Try free") : L("Upgrade")))
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Theme.gradient, in: Capsule())
+                            .foregroundStyle(.white)
                     }
-                    Spacer()
-                    Text(storeManager.offersTrial ? L("Try free") : L("Upgrade"))
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Theme.gradient, in: Capsule())
-                        .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .glassCard(cornerRadius: 14)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(locked ? Color.orange.opacity(0.6) : Color.clear, lineWidth: 1)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 14))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .glassCard(cornerRadius: 14)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(locked ? Color.orange.opacity(0.6) : Color.clear, lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 14))
+                .buttonStyle(.plain)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+                .accessibilityLabel(freeTierTitle + ". " + freeTierSubtitle)
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal)
-            .padding(.bottom, 8)
-            .accessibilityLabel(freeTierTitle + ". " + freeTierSubtitle)
         }
+    }
+
+    /// "Intro price: $17.99 / yr instead of $29.99 · ends in 12:34" — every
+    /// price read live from StoreKit.
+    private func introCountdownLine(until ends: Date, now: Date) -> String {
+        let secs = max(0, Int(ends.timeIntervalSince(now)))
+        let clock = String(format: "%d:%02d", secs / 60, secs % 60)
+        if let intro = storeManager.yearlyIntro, let std = storeManager.yearlyStandard {
+            return L("Intro price %@ / yr instead of %@ · ends in %@", intro.displayPrice, std.displayPrice, clock)
+        }
+        return L("Intro price ends in %@", clock)
     }
 
     private var freeTierTitle: String {

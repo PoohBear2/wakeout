@@ -52,6 +52,12 @@ enum Analytics {
         case restored           = "purchase_restored"
         case freeAlarmSpent     = "free_alarm_spent"
         case ratingPromptShown  = "rating_prompt_shown"
+        // Milestone 14 — onboarding quiz, exit intent, win-back
+        case quizAnswered       = "onboarding_quiz_answered"
+        case planBuilt          = "onboarding_plan_built"
+        case exitIntentShown    = "paywall_exit_intent_shown"
+        case exitIntentAccepted = "paywall_exit_intent_accepted"
+        case winBackShown       = "winback_offer_shown"
     }
 
     /// Call once at launch, before the first event.
@@ -108,6 +114,17 @@ enum Analytics {
     static func setIsPro(_ isPro: Bool) {
         #if canImport(FirebaseAnalytics)
         FirebaseAnalytics.Analytics.setUserProperty(isPro ? "pro" : "free", forName: "tier")
+        #endif
+    }
+
+    /// Label the user with their A/B variant so every event can be split
+    /// by it (Firebase: Analytics ▸ Comparisons ▸ user property `exp_<name>`).
+    static func setExperiment(_ name: String, variant: String) {
+        #if canImport(FirebaseAnalytics)
+        FirebaseAnalytics.Analytics.setUserProperty(variant, forName: "exp_" + name)
+        #endif
+        #if DEBUG
+        print("🧪 experiment \(name) → \(variant)")
         #endif
     }
 

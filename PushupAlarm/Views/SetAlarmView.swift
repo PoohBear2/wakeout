@@ -29,13 +29,18 @@ struct SetAlarmView: View {
     init(existing: Alarm?) {
         self.existing = existing
 
+        // A new alarm starts from the onboarding quiz's answers (wake time,
+        // goal-based rep count) when they exist.
+        let quizWake = OnboardingQuiz.wakeTime
         var comps = DateComponents()
-        comps.hour = existing?.hour ?? 7
-        comps.minute = existing?.minute ?? 0
+        comps.hour = existing?.hour ?? quizWake?.hour ?? 7
+        comps.minute = existing?.minute ?? quizWake?.minute ?? 0
         _time = State(initialValue: Calendar.current.date(from: comps) ?? Date())
         _repeatDays = State(initialValue: existing?.repeatDays ?? [])
         _difficulty = State(initialValue: existing?.difficulty ?? .standard)
-        _pushupCount = State(initialValue: existing?.pushupCount ?? Difficulty.standard.defaultReps)
+        _pushupCount = State(initialValue: existing?.pushupCount
+                             ?? OnboardingQuiz.goal?.suggestedReps
+                             ?? Difficulty.standard.defaultReps)
         _soundID = State(initialValue: AlarmSound.resolve(existing?.sound).id)
     }
 
@@ -111,7 +116,7 @@ struct SetAlarmView: View {
                 // Changing the tier suggests its default rep count.
                 pushupCount = newValue.defaultReps
             }
-            .sheet(isPresented: $showingLimitPaywall) { PaywallView(context: .general) }
+            .sheet(isPresented: $showingLimitPaywall) { PaywallView(context: .secondAlarm) }
         }
     }
 
