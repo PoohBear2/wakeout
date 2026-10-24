@@ -5,17 +5,18 @@ import UserNotifications
 /// First-launch onboarding (Milestone 7; quiz + plan + in-flow paywall in
 /// Milestone 14).
 ///
-/// Flow: 2 concept pages → live demo → 3-question quiz (wake time, snooze
-/// habit, goal) → "building your plan" → the deal (free alarms) → the
+/// Flow: 2 concept pages → real-footage demo → "you're all in" (the
+/// accountability talk) → "it keeps score" (progress) → 3-question quiz
+/// (wake time, snooze habit, goal) → "building your plan" → the deal (free alarms) → the
 /// paywall, as a sheet, with the intro price and trial → then the three
 /// permission prompts. The paywall comes BEFORE the permissions on purpose:
 /// after three system dialogs people are in dismiss-everything mode. Quiz
 /// answers pre-fill the first alarm (`SetAlarmView`).
 ///
-/// Two concept pages, a LIVE DEMO page — the real challenge silhouette
-/// looping top → bottom → top with the real rep sounds, so the user hears
-/// the ding at the bottom and the check-off at the top before their first
-/// alarm — then ONE PERMISSION PER PAGE: a big emoji, one line of "why",
+/// Two concept pages, a DEMO page — real footage of an alarm being beaten,
+/// looping, with the step captions and the real rep sounds synced to the
+/// reps in the video (see `OnboardingDemoVideo.swift`) — then ONE
+/// PERMISSION PER PAGE: a big emoji, one line of "why",
 /// and a single neutral Continue button that shows the system prompt and moves on
 /// (declining never blocks the app; features re-explain themselves in
 /// context at the moment of use). Order: ⏰ alarms → 📷 camera → 🔔
@@ -28,7 +29,7 @@ struct OnboardingView: View {
 
     /// The pages, in order. Raw values double as the TabView tags.
     private enum Page: Int {
-        case alarmIntro = 0, pushupIntro, demo,
+        case alarmIntro = 0, pushupIntro, demo, allIn, progress,
              quizWake, quizSnooze, quizGoal, plan,
              freeAlarm, alarms, camera, notifications
     }
@@ -76,6 +77,19 @@ struct OnboardingView: View {
                 // The live demo — loops only while this page is on screen.
                 OnboardingDemoPage(active: page == demoPage)
                     .tag(Page.demo.rawValue)
+
+                // The accountability talk. There IS one escape hatch —
+                // deleting the app — and pretending otherwise would be
+                // dishonest. Name it, and ask them not to take it.
+                OnboardingPage(
+                    emoji: "🤝",
+                    title: L("You’re all in"),
+                    message: L("No snooze. No mute. No swiping it away. The only way out is deleting the app — and if you ever reach for that at 6 AM, remember why you’re here: you were done being the person who hits snooze.")
+                        + "\n\n" + L("Hold yourself accountable. Do the pushups. That’s the whole deal.")
+                ).tag(Page.allIn.rawValue)
+
+                // Progress: every alarm is logged, and the line goes up.
+                OnboardingProgressPage().tag(Page.progress.rawValue)
 
                 if config.onboardingQuizEnabled {
                     QuizWakeTimePage(wake: $wake).tag(Page.quizWake.rawValue)
@@ -163,7 +177,7 @@ struct OnboardingView: View {
 
     private func advance() {
         switch Page(rawValue: page) {
-        case .demo where !config.onboardingQuizEnabled:
+        case .progress where !config.onboardingQuizEnabled:
             withAnimation { page = Page.freeAlarm.rawValue }
         case .freeAlarm:
             // The deal is stated; now the offer — before the permissions.
@@ -212,108 +226,6 @@ struct OnboardingView: View {
     }
 }
 
-// MARK: - How-it-works demo page
-
-/// The challenge, miniaturized and on autopilot: the REAL silhouette
-/// (`PushupSilhouetteView`) morphing top → bottom → top on a loop, playing
-/// the REAL rep sounds at the exact moments the challenge does — ding when
-/// the bottom registers, the two-note check-off when the top counts the rep
-/// — with a step caption and a live rep counter. Step-by-step, no reading
-/// required: the user has seen (and heard) a whole rep before their first
-/// alarm.
-private struct OnboardingDemoPage: View {
-    /// True while this page is the one on screen; the loop runs only then.
-    let active: Bool
-
-    @State private var pose: SilhouettePose = .top
-    @State private var flash = false
-    @State private var reps = 0
-    @State private var caption = ""
-
-    var body: some View {
-        VStack(spacing: 22) {
-            Spacer()
-            Text(L("How it works"))
-                .font(.largeTitle.weight(.bold))
-                .tracking(-0.5)
-                .multilineTextAlignment(.center)
-
-            // A mini "camera view": dark card, silhouette, rep counter.
-            ZStack {
-                RoundedRectangle(cornerRadius: 28)
-                    .fill(Color.black.opacity(0.85))
-                PushupSilhouetteView(pose: pose, highlighted: flash)
-                    .padding(18)
-                Text("\(reps)")
-                    .font(.system(size: 34, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .padding(.top, 14)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
-            .frame(maxWidth: 300)
-            .aspectRatio(3 / 4, contentMode: .fit)
-            .shadow(color: Theme.indigo.opacity(0.20), radius: 18, y: 8)
-
-            Text(caption.isEmpty ? " " : caption)
-                .font(.body.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-                .animation(.easeInOut(duration: 0.2), value: caption)
-            Spacer()
-            Spacer()
-        }
-        .padding()
-        .task(id: active) { await runLoop() }
-    }
-
-    /// One rep per ~2.6s, forever, while the page is visible. Cancelled
-    /// automatically (and state reset) the moment the page changes.
-    @MainActor private func runLoop() async {
-        guard active else { return }
-        reps = 0
-        pose = .top
-        flash = false   // a cancelled hitFlash() may have left it on
-        caption = "🤸 " + L("Fit the silhouette")
-        // Touch the sound player now so its (lazy, one-time) audio setup
-        // happens during the intro hold, not on the first "ding".
-        _ = RepSounds.shared
-        // Let the "get into frame" step breathe before the loop starts —
-        // just long enough to read the caption, then straight into a rep.
-        try? await Task.sleep(nanoseconds: 1_000_000_000)
-        guard !Task.isCancelled && active else { return }
-
-        while !Task.isCancelled && active {
-            // Go down…
-            caption = "⬇️ " + L("Go down until the ding")
-            withAnimation(.easeInOut(duration: 0.45)) { pose = .bottom }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard !Task.isCancelled && active else { break }
-            RepSounds.shared.bottom()        // ding! — bottom registered
-            await hitFlash()
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            guard !Task.isCancelled && active else { break }
-
-            // …and push back up.
-            caption = "⬆️ " + L("Push back up — that’s one rep!")
-            withAnimation(.easeInOut(duration: 0.45)) { pose = .top }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard !Task.isCancelled && active else { break }
-            RepSounds.shared.rep()           // check-off! — rep counted
-            reps += 1
-            await hitFlash()
-            try? await Task.sleep(nanoseconds: 900_000_000)
-        }
-    }
-
-    /// The same brief green flash the challenge shows when a position lands.
-    @MainActor private func hitFlash() async {
-        flash = true
-        try? await Task.sleep(nanoseconds: 250_000_000)
-        flash = false
-    }
-}
-
 // MARK: - Static pages
 
 private struct OnboardingPage: View {
@@ -354,6 +266,62 @@ private struct OnboardingPage: View {
             Spacer()
         }
         .padding()
+    }
+}
+
+// MARK: - Progress page
+
+/// "It keeps score": a tiny upward-trending bar chart (reps per morning)
+/// and the promise that every alarm is logged — reps, form score, streak —
+/// so the user can see themselves improve. Decorative numbers only.
+private struct OnboardingProgressPage: View {
+    @State private var grown = false
+    private let bars: [CGFloat] = [0.30, 0.38, 0.36, 0.48, 0.55, 0.52, 0.66, 0.74, 0.70, 0.86, 0.92, 1.0]
+
+    var body: some View {
+        VStack(spacing: 26) {
+            Spacer()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(L("Pushups per morning")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    Label(L("12-day streak"), systemImage: "flame.fill")
+                        .font(.caption.weight(.bold)).foregroundStyle(.orange)
+                }
+                HStack(alignment: .bottom, spacing: 6) {
+                    ForEach(bars.indices, id: \.self) { i in
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Theme.gradient)
+                            .frame(height: grown ? 110 * bars[i] : 4)
+                            .animation(.spring(response: 0.6, dampingFraction: 0.8).delay(Double(i) * 0.05), value: grown)
+                    }
+                }
+                .frame(height: 110, alignment: .bottom)
+                HStack {
+                    Text(L("Day 1")).font(.caption2).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(L("Day 12")).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: 320)
+            .glassCard(cornerRadius: 24)
+            .shadow(color: Theme.indigo.opacity(0.20), radius: 18, y: 8)
+
+            Text(L("It keeps score"))
+                .font(.largeTitle.weight(.bold))
+                .tracking(-0.5)
+                .multilineTextAlignment(.center)
+            Text(L("Every alarm is logged — reps, form quality, streak. Open Stats any morning and see how far you’ve come. The point isn’t one good morning; it’s the line going up."))
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Spacer()
+            Spacer()
+        }
+        .padding()
+        .onAppear { grown = true }
     }
 }
 
