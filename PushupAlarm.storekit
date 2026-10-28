@@ -9,7 +9,7 @@
       "localizations": [
         {
           "description": "Pay once, own every Pro feature forever.",
-          "displayName": "Pushup Alarm Pro \u2014 Lifetime",
+          "displayName": "Pushup Alarm Pro — Lifetime",
           "locale": "en_US"
         }
       ],
@@ -37,24 +37,17 @@
           "familyShareable": false,
           "groupNumber": 1,
           "internalID": "2F410009-5467-4BF8-A8D7-6128976F430A",
-          "introductoryOffer": {
-            "internalID": "7A1C3E55-9B2D-4F60-8E11-2C4D6F8A0B37",
-            "paymentMode": "free",
-            "subscriptionPeriod": "P1W",
-            "numberOfPeriods": 1,
-            "isEligible": true,
-            "displayPrice": "0.00"
-          },
+          "introductoryOffer": null,
           "localizations": [
             {
-              "description": "Everything in Pushup Alarm Pro, billed yearly.",
-              "displayName": "Pushup Alarm Pro \u2014 Yearly",
+              "description": "Everything in Wakeout Pro, billed yearly.",
+              "displayName": "Wakeout Pro — Yearly",
               "locale": "en_US"
             }
           ],
           "productID": "com.jerryzhou.PushupAlarm.pro.yearly",
           "recurringSubscriptionPeriod": "P1Y",
-          "referenceName": "Pro Yearly (intro price \u2014 onboarding only)",
+          "referenceName": "Pro Yearly",
           "subscriptionGroupID": "505CA68F-B50A-4429-8EEB-875BC3C5993D",
           "type": "RecurringSubscription",
           "winbackOffers": []
@@ -62,50 +55,21 @@
         {
           "adHocOffers": [],
           "codeOffers": [],
-          "displayPrice": "2.99",
+          "displayPrice": "3.99",
           "familyShareable": false,
           "groupNumber": 1,
           "internalID": "8B7E2A41-6C0D-4E59-9F13-5D2A7C9E4B10",
           "introductoryOffer": null,
           "localizations": [
             {
-              "description": "Everything in Pushup Alarm Pro, billed monthly.",
-              "displayName": "Pushup Alarm Pro \u2014 Monthly",
+              "description": "Everything in Wakeout Pro, billed monthly.",
+              "displayName": "Wakeout Pro — Monthly",
               "locale": "en_US"
             }
           ],
           "productID": "com.jerryzhou.PushupAlarm.pro.monthly",
           "recurringSubscriptionPeriod": "P1M",
           "referenceName": "Pro Monthly",
-          "subscriptionGroupID": "505CA68F-B50A-4429-8EEB-875BC3C5993D",
-          "type": "RecurringSubscription",
-          "winbackOffers": []
-        },
-        {
-          "adHocOffers": [],
-          "codeOffers": [],
-          "displayPrice": "29.99",
-          "familyShareable": false,
-          "groupNumber": 2,
-          "internalID": "D1EE975F-0672-4E13-86ED-A3167F771407",
-          "introductoryOffer": {
-            "internalID": "19887748-618D-419B-B49E-19276001BEE9",
-            "paymentMode": "free",
-            "subscriptionPeriod": "P1W",
-            "numberOfPeriods": 1,
-            "isEligible": true,
-            "displayPrice": "0.00"
-          },
-          "localizations": [
-            {
-              "description": "Everything in Wakeout Pro, billed yearly.",
-              "displayName": "Wakeout Pro \u2014 Yearly",
-              "locale": "en_US"
-            }
-          ],
-          "productID": "com.jerryzhou.PushupAlarm.pro.yearly.standard",
-          "recurringSubscriptionPeriod": "P1Y",
-          "referenceName": "Pro Yearly (standard price)",
           "subscriptionGroupID": "505CA68F-B50A-4429-8EEB-875BC3C5993D",
           "type": "RecurringSubscription",
           "winbackOffers": []

@@ -8,7 +8,7 @@ import StoreKit
 enum PaywallContext: String, Identifiable {
     /// Upgrade button, Settings, a locked feature.
     case general
-    /// Right after onboarding — the free alarm is explained, the trial offered.
+    /// Right after onboarding — the plan is built, the offer made.
     case onboarding
     /// The free alarm's pushups were just completed: the product has proven
     /// itself seconds ago.
@@ -33,17 +33,20 @@ enum PaywallContext: String, Identifiable {
 /// The paywall (Milestone 6, trial + contexts in Milestone 13, conversion
 /// pass in Milestone 14).
 ///
-/// Leads with the **yearly** subscription as the hero — the **intro price**
-/// ($17.99/yr) with a live countdown while the onboarding offer window is
-/// open, the **standard price** ($29.99/yr) after — with its **7-day free
-/// trial** when StoreKit says the user is eligible; the **monthly** plan
-/// ($2.99/mo) as the low-commitment option. A lapsed subscriber with a
-/// StoreKit **win-back offer** sees that instead.
+/// Leads with the **yearly** subscription ($17.99/yr) as the hero; the
+/// **monthly** plan ($3.99/mo) as the low-commitment option. No free trial —
+/// the free alarms are the trial. A lapsed subscriber with a StoreKit
+/// **win-back offer** sees that instead.
 ///
-/// Blocks, top to bottom (each togglable from `RemoteConfig`):
-/// header → outcome-led feature list → social proof (real reviews only) →
-/// plan cards → trial timeline → CTA → legal. Closing a high-intent paywall
-/// asks once ("Leave without your trial?").
+/// While `RemoteConfig.launchPriceEndsAt` is in the future the header
+/// carries a "Launch price — goes up on <date>" pill: ONE product, one
+/// price, and the deadline is a price increase scheduled in App Store
+/// Connect (existing subscribers keep their price), so nothing here is
+/// a fake countdown.
+///
+/// Blocks, top to bottom: header → outcome-led feature list → plan cards →
+/// CTA → (onboarding only) "use my free alarms first" → legal. Closing a
+/// high-intent paywall with the X asks once.
 ///
 /// Prices come from StoreKit (`displayPrice`); a dash is shown until products
 /// have loaded. The yearly card's "SAVE n%" badge and per-month breakdown are
@@ -63,10 +66,6 @@ struct PaywallView: View {
     @State private var selected: Plan = .yearly
     @State private var isPurchasing = false
     @State private var showingExitIntent = false
-    /// Ticks once a second while the intro-price countdown is on screen so
-    /// the timer, and the switch to the standard price at expiry, render.
-    @State private var now = Date()
-    private let clock = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         NavigationStack {
@@ -75,12 +74,9 @@ struct PaywallView: View {
                     header
                     if let offer = store.winBackOffer { winBackBanner(offer) }
                     featureList
-                    if config.paywallShowSocialProof { socialProof }
                     planCards
-                    if config.paywallShowTimeline, selected == .yearly, store.trialDays != nil {
-                        trialTimeline
-                    }
                     ctaButton
+                    if context == .onboarding { freeFirstButton }
                     restoreAndLegal
                 }
                 .padding(24)
@@ -99,24 +95,18 @@ struct PaywallView: View {
             .onChange(of: store.isPro) { _, pro in
                 if pro { dismiss() }   // unlocked — get out of the way
             }
-            .onReceive(clock) { now = $0 }
             // Don't replay an error from an earlier screen the moment we open.
             .onAppear {
                 store.lastError = nil
-                if context == .onboarding { store.startOnboardingOfferIfNeeded() }
                 // Someone who has said no to yearly a couple of times gets
                 // the low-commitment plan pre-selected.
-                // …except while the intro price is live: the discounted
-                // yearly is the better deal and should stay the hero.
                 if store.paywallDismissals >= config.dismissalsBeforeMonthlyDefault,
-                   config.dismissalsBeforeMonthlyDefault > 0,
-                   !store.onboardingOfferActive {
+                   config.dismissalsBeforeMonthlyDefault > 0 {
                     selected = .monthly
                 }
                 if store.winBackOffer != nil { Analytics.log(.winBackShown) }
                 Analytics.log(.paywallSeen, ["context": context.rawValue,
-                                             "trial_offered": store.offersTrial,
-                                             "intro_price": store.onboardingOfferActive,
+                                             "launch_price": config.launchPriceActive,
                                              "dismissals": store.paywallDismissals])
             }
             // Products may have failed to load at launch (offline) — retry here.
@@ -147,24 +137,22 @@ struct PaywallView: View {
         }
     }
 
-    private func closeForReal() {
+    private func closeForReal(reason: String = "close") {
         store.notePaywallDismissed()
         Analytics.log(.paywallDismissed, ["context": context.rawValue,
+                                          "reason": reason,
                                           "dismissals": store.paywallDismissals])
         dismiss()
     }
 
     private var exitIntentTitle: String {
-        if store.onboardingOfferActive { return L("Leave without the intro price?") }
-        if store.trialDays != nil { return L("Leave without your free trial?") }
+        if config.launchPriceActive { return L("Leave without the launch price?") }
         return L("Leave without Pro?")
     }
 
     private var exitIntentMessage: String {
         var lines: [String] = []
-        if store.onboardingOfferActive, let intro = store.yearlyIntro, let std = store.yearlyStandard {
-            lines.append(L("%@ / yr instead of %@ — gone in %@.", intro.displayPrice, std.displayPrice, countdownText))
-        }
+        if let line = launchPriceLine { lines.append(line) }
         switch context {
         case .onboarding:
             lines.append(L("You can still use your %d free alarms first.", StoreManager.freeAlarmLimit))
@@ -175,10 +163,7 @@ struct PaywallView: View {
         return lines.joined(separator: "\n")
     }
 
-    private var exitIntentCTA: String {
-        if let d = store.trialDays { return L("Start %d-day free trial", d) }
-        return L("Unlock Yearly")
-    }
+    private var exitIntentCTA: String { L("Unlock Yearly") }
 
     // MARK: - Header
 
@@ -207,8 +192,33 @@ struct PaywallView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            if store.onboardingOfferActive { introPricePill }
+            if config.launchPriceActive { launchPricePill }
         }
+    }
+
+    // MARK: - Launch price
+
+    /// "Launch price · goes up to $29.99 on Dec 1" — real (see
+    /// `RemoteConfig.launchPriceEndsAt`); nothing here counts down.
+    private var launchPricePill: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "tag.fill")
+            Text(launchPriceLine ?? "")
+        }
+        .font(.caption.weight(.bold))
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(Color.orange.opacity(0.16), in: Capsule())
+        .foregroundStyle(.orange)
+        .multilineTextAlignment(.center)
+    }
+
+    private var launchPriceLine: String? {
+        guard config.launchPriceActive, let ends = config.launchPriceEndsAt else { return nil }
+        let day = ends.formatted(.dateTime.month(.abbreviated).day())
+        if config.launchPriceNext.isEmpty {
+            return L("Launch price — goes up after %@", day)
+        }
+        return L("Launch price — goes up to %@ / yr after %@", config.launchPriceNext, day)
     }
 
     /// Outcome first. The quiz goal, when known, makes it personal.
@@ -227,56 +237,24 @@ struct PaywallView: View {
     }
 
     private var subcopy: String {
-        let trial = store.trialDays
         switch context {
         case .general:
-            return trial != nil
-                ? L("Try everything free for %d days. Cancel anytime.", trial!)
-                : L("Go yearly and save, or pay monthly.")
+            return L("Go yearly and save, or pay monthly. Cancel anytime.")
         case .onboarding:
             if let wake = OnboardingQuiz.wakeTimeText {
-                return trial != nil
-                    ? L("Wakeout will get you up at %@, every day. Start a %d-day free trial now — or use your %d free alarms first.", wake, trial!, StoreManager.freeAlarmLimit)
-                    : L("Wakeout will get you up at %@, every day. Unlock unlimited alarms whenever you’re ready.", wake)
+                return L("Wakeout will get you up at %@, every day. Lock in Pro now — or try your %d free alarms first.", wake, StoreManager.freeAlarmLimit)
             }
-            return trial != nil
-                ? L("Set it, do the pushups, feel it work. Start a %d-day free trial now for unlimited alarms — or use your free alarms first.", trial!)
-                : L("Set it, do the pushups, feel it work. Unlock unlimited alarms whenever you’re ready.")
+            return L("Set it, do the pushups, feel it work. Lock in Pro now — or try your %d free alarms first.", StoreManager.freeAlarmLimit)
         case .postAlarm:
-            return trial != nil
-                ? L("That was your last free alarm. Start a %d-day free trial to keep waking up like this — cancel anytime.", trial!)
-                : L("That was your last free alarm. Go Pro to keep waking up like this.")
+            return L("That was your last free alarm. Go Pro to keep waking up like this.")
         case .locked:
             if store.hasEverBeenPro {
                 return L("Your Pro plan has ended. Pick a plan to switch your alarms back on.")
             }
-            return trial != nil
-                ? L("No alarm will ring until you choose a plan. Start a %d-day free trial — you won’t be charged if you cancel before it ends.", trial!)
-                : L("No alarm will ring until you choose a plan. Go yearly and save, or pay monthly.")
+            return L("No alarm will ring until you choose a plan. Go yearly and save, or pay monthly.")
         case .secondAlarm:
             return L("Free includes one wake-up alarm at a time. Pro lets you set as many as you need — weekdays, weekends, naps.")
         }
-    }
-
-    /// "Intro price · ends in 14:32" — the window is real (see
-    /// `StoreManager.onboardingOfferActive`); the countdown just shows it.
-    private var introPricePill: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "timer")
-            Text(L("Intro price ends in %@", countdownText))
-                .monospacedDigit()
-        }
-        .font(.caption.weight(.bold))
-        .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(Color.orange.opacity(0.16), in: Capsule())
-        .foregroundStyle(.orange)
-        .accessibilityLabel(L("Intro price ends in %@", countdownText))
-    }
-
-    private var countdownText: String {
-        guard let ends = store.onboardingOfferExpiresAt else { return "0:00" }
-        let s = max(0, Int(ends.timeIntervalSince(now)))
-        return String(format: "%d:%02d", s / 60, s % 60)
     }
 
     // MARK: - Win-back
@@ -324,42 +302,6 @@ struct PaywallView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Social proof
-
-    /// Rendered only when remote config carries REAL reviews. Nothing is
-    /// shown by default — an empty block beats an invented one.
-    @ViewBuilder
-    private var socialProof: some View {
-        if !config.testimonials.isEmpty || !config.socialProofHeadline.isEmpty {
-            VStack(spacing: 12) {
-                if !config.socialProofHeadline.isEmpty {
-                    Text(config.socialProofHeadline)
-                        .font(.subheadline.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                }
-                ForEach(config.testimonials, id: \.self) { t in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 2) {
-                            ForEach(0..<max(1, min(5, t.stars)), id: \.self) { _ in
-                                Image(systemName: "star.fill")
-                            }
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        Text("“" + t.quote + "”")
-                            .font(.subheadline)
-                        Text("— " + t.author)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .glassCard(cornerRadius: 16)
-                }
-            }
-        }
-    }
-
     // MARK: - Plans
 
     private var planCards: some View {
@@ -367,7 +309,6 @@ struct PaywallView: View {
             PlanCard(
                 title: L("Yearly"),
                 price: (store.yearly?.displayPrice ?? "—") + L(" / yr"),
-                strikePrice: store.onboardingOfferActive ? store.yearlyStandard.map { $0.displayPrice + L(" / yr") } : nil,
                 caption: yearlyCaption,
                 badge: yearlyBadge,
                 isSelected: selected == .yearly
@@ -381,12 +322,6 @@ struct PaywallView: View {
                 isSelected: selected == .monthly
             ) { selected = .monthly }
 
-            if let introSavingsLine {
-                Text(introSavingsLine)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
             if !config.urgencyLine.isEmpty {
                 Text(config.urgencyLine)
                     .font(.caption.weight(.medium))
@@ -401,36 +336,17 @@ struct PaywallView: View {
     private var yearlyCaption: String {
         guard let yearly = store.yearly else { return L("Auto-renews · cancel anytime") }
         let perMonth = (yearly.price / 12).formatted(yearly.priceFormatStyle)
-        if let days = store.trialDays {
-            return L("%d days free, then %@ / mo · billed yearly", days, perMonth)
-        }
         return L("%@ / mo · billed yearly", perMonth)
     }
 
-    /// "Locks in 50% off monthly" — shown under the cards while the intro
-    /// price is live, so the monthly comparison isn't lost to the intro badge.
-    private var introSavingsLine: String? {
-        guard store.onboardingOfferActive,
-              let pct = Self.percentOff(store.yearly?.price, versus: store.monthly.map { $0.price * 12 })
-        else { return nil }
-        return L("The intro price also locks in %d%% off vs. paying monthly.", pct)
-    }
-
     /// Every number here is computed from the LIVE StoreKit prices, never
-    /// typed in: "INTRO · 40% OFF" (intro vs. standard yearly) while the
-    /// window is open, "SAVE 50%" (yearly vs. twelve months of monthly)
-    /// otherwise, "BEST VALUE" until the prices needed are known.
+    /// typed in: "SAVE 50%" (yearly vs. twelve months of monthly), or
+    /// "BEST VALUE" until the prices needed are known.
     private var yearlyBadge: String {
-        if store.onboardingOfferActive {
-            if let pct = Self.percentOff(store.yearlyIntro?.price, versus: store.yearlyStandard?.price) {
-                return L("INTRO · %d%% OFF", pct)
-            }
-            return L("INTRO PRICE")
-        }
         if let pct = Self.percentOff(store.yearly?.price, versus: store.monthly.map { $0.price * 12 }) {
             return L("SAVE %d%%", pct)
         }
-        return store.offersTrial ? L("FREE TRIAL") : L("BEST VALUE")
+        return L("BEST VALUE")
     }
 
     /// Whole-percent discount of `price` against `reference`; nil unless
@@ -440,27 +356,6 @@ struct PaywallView: View {
         let ratio = NSDecimalNumber(decimal: price / reference).doubleValue
         let pct = Int(((1 - ratio) * 100).rounded())
         return pct > 0 ? pct : nil
-    }
-
-    // MARK: - Trial timeline
-
-    /// What happens when — the single most-cited reason trial-averse users
-    /// give for not tapping "Start free trial" is not knowing when the
-    /// charge lands. The reminder day matches `StoreManager`'s local
-    /// notification (two days before conversion).
-    private var trialTimeline: some View {
-        let days = store.trialDays ?? 7
-        let price = store.yearly?.displayPrice ?? "—"
-        return VStack(alignment: .leading, spacing: 0) {
-            TimelineRow(icon: "lock.open.fill", day: L("Today"),
-                        text: L("Full access to everything. No charge."), first: true)
-            TimelineRow(icon: "bell.fill", day: L("Day %d", max(1, days - 2)),
-                        text: L("We remind you the trial is ending."))
-            TimelineRow(icon: "creditcard.fill", day: L("Day %d", days),
-                        text: L("%@ / year, unless you cancelled.", price), last: true)
-        }
-        .padding(16)
-        .glassCard(cornerRadius: 18)
     }
 
     // MARK: - CTA / legal
@@ -479,20 +374,27 @@ struct PaywallView: View {
         .opacity(selectedProduct == nil ? 0.5 : 1)
     }
 
+    /// Onboarding only: the explicit "not now" — an honest decline that is
+    /// measured (`reason: free_first`) instead of a hunt for the X. It
+    /// skips the exit-intent dialog: the user has just made a choice.
+    private var freeFirstButton: some View {
+        Button {
+            closeForReal(reason: "free_first")
+        } label: {
+            Text(L("Try my %d free alarms first", StoreManager.freeAlarmLimit))
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+    }
+
     private var restoreAndLegal: some View {
         VStack(spacing: 12) {
-            // The trial's terms, spelled out above the fold of the legal
-            // text: App Review 3.1.2 wants the price after the trial and
-            // the renewal clearly stated next to the trial CTA.
-            if selected == .yearly, let days = store.trialDays, let yearly = store.yearly {
-                Text(L("Free for %d days, then %@ / year. Cancel anytime before the trial ends and you won’t be charged.", days, yearly.displayPrice))
+            if selected == .yearly, config.launchPriceActive {
+                Text(L("Subscribe now and your price stays the same for as long as you keep the subscription."))
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            if selected == .yearly, store.onboardingOfferActive, let std = store.yearlyStandard {
-                Text(L("Intro price locked in for as long as you stay subscribed. After the offer ends, new subscriptions are %@ / year.", std.displayPrice))
-                    .font(.caption2)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
@@ -528,7 +430,6 @@ struct PaywallView: View {
         switch selected {
         case .yearly:
             if store.winBackOffer != nil { return L("Claim Welcome-Back Offer") }
-            if let days = store.trialDays { return L("Start %d-Day Free Trial", days) }
             return L("Unlock Yearly")
         case .monthly:  return L("Unlock Monthly")
         }
@@ -541,7 +442,7 @@ struct PaywallView: View {
         }
         isPurchasing = true
         defer { isPurchasing = false }
-        let winBack = (selected == .yearly && product.id == store.yearlyStandard?.id) ? store.winBackOffer : nil
+        let winBack = selected == .yearly ? store.winBackOffer : nil
         await store.purchase(product, winBack: winBack)
     }
 }
@@ -571,40 +472,9 @@ private struct FeatureRow: View {
     }
 }
 
-private struct TimelineRow: View {
-    let icon: String
-    let day: String
-    let text: String
-    var first = false
-    var last = false
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 0) {
-                Rectangle().fill(first ? Color.clear : Theme.accent.opacity(0.35))
-                    .frame(width: 2, height: 8)
-                IconChip(systemName: icon, size: 30)
-                Rectangle().fill(last ? Color.clear : Theme.accent.opacity(0.35))
-                    .frame(width: 2)
-                    .frame(minHeight: 10)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(day).font(.subheadline.weight(.bold))
-                Text(text).font(.subheadline).foregroundStyle(.secondary)
-            }
-            .padding(.top, 10)
-            .padding(.bottom, last ? 0 : 14)
-            Spacer(minLength: 0)
-        }
-    }
-}
-
 private struct PlanCard: View {
     let title: String
     let price: String
-    /// The regular price, shown struck through above the live price when
-    /// the intro price is on.
-    var strikePrice: String? = nil
     let caption: String
     let badge: String?
     let isSelected: Bool
@@ -633,20 +503,11 @@ private struct PlanCard: View {
                     Text(caption).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                VStack(alignment: .trailing, spacing: 1) {
-                    if let strikePrice {
-                        Text(strikePrice)
-                            .font(.caption)
-                            .strikethrough()
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Text(price)
-                        .font(.title3.weight(.bold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-                .fixedSize()
+                Text(price)
+                    .font(.title3.weight(.bold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
             }
             .padding()
             .background(.ultraThinMaterial,

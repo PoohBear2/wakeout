@@ -46,31 +46,37 @@ final class RemoteConfig: ObservableObject {
     /// permissions as a sheet over the alarm list (false, the old placement).
     @Published private(set) var onboardingPaywallBeforePermissions = true
     /// Paywall blocks.
-    @Published private(set) var paywallShowTimeline = true
-    @Published private(set) var paywallShowSocialProof = true
     @Published private(set) var paywallOutcomeFeatures = true
-    /// A "Leave without your trial?" confirmation when the X is tapped on a
+    /// A "Leave without the launch price?" confirmation when the X is tapped on a
     /// high-intent paywall (onboarding / post-alarm / locked).
     @Published private(set) var exitIntentEnabled = true
     /// After this many paywall dismissals the monthly plan is pre-selected
     /// (lower commitment for someone who has said no to yearly twice).
     @Published private(set) var dismissalsBeforeMonthlyDefault = 2
-    /// Social proof. EMPTY BY DEFAULT — fill from real App Store reviews
-    /// only; fabricated testimonials are an App Review and trust problem.
-    @Published private(set) var socialProofHeadline = ""
-    @Published private(set) var testimonials: [Testimonial] = []
-    /// How long the onboarding intro price stays available, from the moment
-    /// the onboarding paywall first appears. 0 = the intro price is never
-    /// offered (everyone sees the standard price).
-    @Published private(set) var onboardingOfferMinutes = 15
-    /// Optional one-liner under the plan cards ("Launch pricing — ends…").
+    /// The launch-price deadline. While this date is in the future the
+    /// paywall says "Launch price — goes up to <launchPriceNext> on <date>"
+    /// and the exit-intent asks "Leave without the launch price?". It MUST
+    /// match a price increase actually scheduled in App Store Connect
+    /// (Subscriptions ▸ Pro Yearly ▸ Subscription Prices ▸ Plan a Price
+    /// Change, with "preserve current price for existing subscribers") —
+    /// a deadline that nothing happens after is a 3.1.1 / FTC problem.
+    /// Nil = no urgency line at all. ISO date, "2026-12-01", read as end
+    /// of that day in the user's time zone. The built-in default matches
+    /// `site/config.json` so the first launch shows it even offline; set
+    /// the key to "" in config.json to switch it off everywhere.
+    @Published private(set) var launchPriceEndsAt: Date? = RemoteConfig.endOfDay("2026-12-01")
+    /// The price after the deadline, as display text ("$29.99"). Shown
+    /// only when non-empty; storefront-specific amounts belong in
+    /// App Store Connect, this is just the headline figure.
+    @Published private(set) var launchPriceNext = "$29.99"
+    /// Optional one-liner under the plan cards.
     /// Keep it true; a fake countdown is worse than none.
     @Published private(set) var urgencyLine = ""
 
-    struct Testimonial: Codable, Hashable {
-        var quote: String
-        var author: String
-        var stars: Int = 5
+    /// True while the launch price is still on.
+    var launchPriceActive: Bool {
+        guard let ends = launchPriceEndsAt else { return false }
+        return Date() < ends
     }
 
     /// Which variant this install is in, per experiment. Empty = none.
@@ -131,20 +137,23 @@ final class RemoteConfig: ObservableObject {
         freeAlarmLimit = max(1, int("freeAlarmLimit", freeAlarmLimit))
         onboardingQuizEnabled = bool("onboardingQuizEnabled", onboardingQuizEnabled)
         onboardingPaywallBeforePermissions = bool("onboardingPaywallBeforePermissions", onboardingPaywallBeforePermissions)
-        paywallShowTimeline = bool("paywallShowTimeline", paywallShowTimeline)
-        paywallShowSocialProof = bool("paywallShowSocialProof", paywallShowSocialProof)
         paywallOutcomeFeatures = bool("paywallOutcomeFeatures", paywallOutcomeFeatures)
         exitIntentEnabled = bool("exitIntentEnabled", exitIntentEnabled)
         dismissalsBeforeMonthlyDefault = max(0, int("dismissalsBeforeMonthlyDefault", dismissalsBeforeMonthlyDefault))
-        onboardingOfferMinutes = max(0, int("onboardingOfferMinutes", onboardingOfferMinutes))
-        socialProofHeadline = str("socialProofHeadline", socialProofHeadline)
         urgencyLine = str("urgencyLine", urgencyLine)
-        if let raw = merged["testimonials"],
-           let d = try? JSONSerialization.data(withJSONObject: raw),
-           let list = try? JSONDecoder().decode([Testimonial].self, from: d) {
-            testimonials = list
-        }
+        launchPriceNext = str("launchPriceNext", launchPriceNext)
+        if let iso = merged["launchPriceEndsAt"] as? String { launchPriceEndsAt = Self.endOfDay(iso) }
         return true
+    }
+
+    /// "2026-12-01" → 23:59:59 on that day, local time. Nil for anything else.
+    private static func endOfDay(_ iso: String) -> Date? {
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var c = DateComponents(year: parts[0], month: parts[1], day: parts[2],
+                               hour: 23, minute: 59, second: 59)
+        c.calendar = Calendar.current
+        return c.date
     }
 
     // MARK: - Stable bucketing

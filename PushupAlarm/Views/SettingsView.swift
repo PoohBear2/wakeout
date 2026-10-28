@@ -76,11 +76,6 @@ struct SettingsView: View {
             if storeManager.isPro {
                 Label(L("Wakeout Pro is active"), systemImage: "checkmark.seal.fill")
                     .foregroundStyle(Theme.accent)
-                if storeManager.isInTrial, let ends = storeManager.trialEndsAt {
-                    Text(L("Free trial · billing starts %@", ends.formatted(date: .abbreviated, time: .omitted)))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
                 if storeManager.isSubscriber {
                     Link(L("Manage subscription"), destination: AppInfo.manageSubscriptionsURL)
                 }
@@ -88,8 +83,7 @@ struct SettingsView: View {
                 Button {
                     showingPaywall = true
                 } label: {
-                    Label(storeManager.offersTrial ? L("Start free trial") : L("Upgrade to Pro"),
-                          systemImage: "crown.fill")
+                    Label(L("Upgrade to Pro"), systemImage: "crown.fill")
                 }
                 Button(L("Restore Purchases")) {
                     Task { await storeManager.restore() }

@@ -43,3 +43,22 @@ Example experiment:
 
 - **"Skip trial, pay now" toggle** — with StoreKit 2 the intro offer applies automatically, so a no-trial option means two more yearly SKUs (intro + standard, each without trial). Monthly already has no trial and serves as the pay-now path. Say the word and I'll add the SKUs.
 - **Localization** — all new strings fall back to English in the other 7 languages until rows are added to `Localization.swift`.
+
+## Update (Oct 28 2026): intro price reverted — one yearly price
+
+Apple's **Manage Subscriptions** sheet (and the App Store listing) shows **every subscription in the group that is cleared for sale**, so the $17.99 `pro.yearly` was buyable there by anyone, long after the in-app countdown had expired. The app cannot hide a product from that sheet. Decision: **$17.99 is the one yearly price**; the $29.99 `pro.yearly.standard` is retired.
+
+Code (done): `forSale` is `[pro.yearly, pro.monthly]`; the countdown, "INTRO · n% OFF" badge, strike-through price, intro pill and home-banner timer are gone; `RemoteConfig.onboardingOfferMinutes` is gone. `pro.yearly.standard` stays in `ProductID.subscriptions` / `.all` so anyone who already subscribed to it keeps Pro and keeps renewing. StoreKit test config updated (product removed, display names now "Wakeout Pro — Yearly/Monthly").
+
+**App Store Connect (to do by hand):**
+1. Subscriptions ▸ Pro ▸ **Pro Yearly (standard price)** ▸ *Remove from Sale*. Existing subscribers keep renewing; it disappears from the Manage Subscriptions sheet.
+2. Subscriptions ▸ Pro ▸ **Pro Yearly** ▸ App Store Localization: rename the display name from "Pushup Alarm Pro — Yearly" to **"Wakeout Pro — Yearly"** (and Monthly likewise) so the sheet matches the app's name. Keep the price at $17.99 and the 7-day free trial.
+3. Remove `onboardingOfferMinutes` from the remote-config document if it's set there (harmless if left).
+
+## Update (Oct 28 2026, part 2): no trials, one price, launch-price deadline, 7-screen onboarding
+
+- **Free trial removed everywhere** (paywall copy, trial timeline, Settings line, trial-ending notification, `isTrialEligible`/`trialDays`/`offersTrial`). The free alarms are the trial. **App Store Connect:** Subscriptions ▸ Pro ▸ Pro Yearly ▸ Subscription Prices ▸ Introductory Offers ▸ delete the 7-day free trial (and on Monthly if one exists). StoreKit test config already has none.
+- **Monthly is $3.99** in the test config. **App Store Connect:** Pro Monthly ▸ Subscription Prices ▸ Plan a Price Change to $3.99 (existing monthly subscribers get Apple's consent flow — or choose "preserve current price").
+- **Launch price, honestly:** ONE yearly product at $17.99. The paywall shows "Launch price — goes up to $29.99 / yr after Dec 1" from `launchPriceEndsAt` / `launchPriceNext` in `site/config.json` (app defaults match). **App Store Connect:** Pro Yearly ▸ Subscription Prices ▸ Plan a Price Change → $29.99 effective Dec 1 2026 with **"preserve current price for existing subscribers"** checked. If you don't schedule it, set `launchPriceEndsAt` to `""` in config.json — the copy must be true. Push `site/` so GitHub Pages serves the new config.
+- **Social proof block removed** (no reviews yet). `testimonials` / `socialProofHeadline` / `paywallShowSocialProof` / `paywallShowTimeline` config keys are gone.
+- **Onboarding is 7 screens** (was 13): demo video → one concept page → 3 quiz → plan → paywall sheet → one permissions page (alarms, camera, notifications prompted back to back on "Set up & finish"). Cut: both old concept pages (merged), "You're all in", "It keeps score", the free-alarms page. The deal now lives on the onboarding paywall as a "Try my 2 free alarms first" button (logged as `paywall_dismissed` with `reason: free_first`).
