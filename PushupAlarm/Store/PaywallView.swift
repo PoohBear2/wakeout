@@ -163,7 +163,10 @@ struct PaywallView: View {
         return lines.joined(separator: "\n")
     }
 
-    private var exitIntentCTA: String { L("Unlock Yearly") }
+    private var exitIntentCTA: String {
+        if config.launchPriceActive, let yearly = store.yearly { return L("Lock in %@ / yr", yearly.displayPrice) }
+        return L("Unlock Yearly")
+    }
 
     // MARK: - Header
 
@@ -454,6 +457,9 @@ struct PaywallView: View {
         switch selected {
         case .yearly:
             if store.winBackOffer != nil { return L("Claim Welcome-Back Offer") }
+            if config.launchPriceActive, let yearly = store.yearly {
+                return L("Lock in %@ / yr", yearly.displayPrice)
+            }
             return L("Unlock Yearly")
         case .monthly:  return L("Unlock Monthly")
         }

@@ -8,15 +8,18 @@ import UserNotifications
 /// Seven screens, no more: real-footage DEMO (the strongest thing we have,
 /// so it goes first) → ONE concept page (loud alarm, pushups are the off
 /// switch, the camera counts) → 3-question quiz (wake time, snooze habit,
-/// goal) → "building your plan" → the paywall, as a sheet → ONE permissions
-/// page that asks for alarms, camera and notifications back to back.
+/// goal) → "building your plan" → ONE permissions page that asks for
+/// alarms, camera and notifications back to back → the PAYWALL, as a
+/// sheet, the very last thing before the app.
 ///
-/// The paywall comes BEFORE the permissions on purpose: after three system
-/// dialogs people are in dismiss-everything mode. It carries an explicit
-/// "try my free alarms first" button, so the deal (the first alarms are
-/// free, Pro after) is stated and declined in one measured tap rather than
-/// on a page of its own. Quiz answers pre-fill the first alarm
-/// (`SetAlarmView`). A persisted "seen" flag makes it show once.
+/// The paywall is the closing screen on purpose: the launch discount
+/// ("lock in 40% off", $29.99 struck out, ends <date>) is the last thing
+/// a new user sees, with everything set up behind it so "Unlock Yearly"
+/// is the only step left. It carries an explicit "try my free alarms
+/// first" button, so the deal (the first alarms are free, Pro after) is
+/// stated and declined in one measured tap rather than on a page of its
+/// own. Quiz answers pre-fill the first alarm (`SetAlarmView`). A
+/// persisted "seen" flag makes it show once.
 struct OnboardingView: View {
     /// Called when onboarding finishes (permissions handled).
     var onDone: () -> Void
@@ -35,11 +38,8 @@ struct OnboardingView: View {
     @State private var page = Page.demo.rawValue
     /// Debounces the Continue button while a system prompt is up.
     @State private var requesting = false
-    /// The in-flow paywall (after the plan, before the permissions).
+    /// The closing paywall (after the permissions, before the app).
     @State private var showingPaywall = false
-    /// Set once the offer has been made (or skipped): only then may the
-    /// permissions page be reached, so it can't be swiped to past the paywall.
-    @State private var permissionsUnlocked = false
     private let demoPage = Page.demo.rawValue
 
     // Quiz answers (saved on the plan page).
@@ -82,11 +82,10 @@ struct OnboardingView: View {
             .tabViewStyle(.page(indexDisplayMode: .always))
             .indexViewStyle(.page(backgroundDisplayMode: .always))
             // Swiping is for reading pages; the quiz and plan are answered
-            // with the button so nothing is skipped half-filled, and the
-            // paywall can't be swiped past.
+            // with the button so nothing is skipped half-filled.
             .onChange(of: page) { old, new in
                 guard new > old else { return }
-                if !canLeave(old) || (old == lastBeforePermissions && !permissionsUnlocked) {
+                if !canLeave(old) {
                     withAnimation { page = old }
                 } else if old == Page.quizGoal.rawValue, let snoozes, let goal {
                     OnboardingQuiz.save(wake: wake, snoozes: snoozes, goal: goal)
@@ -104,18 +103,11 @@ struct OnboardingView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
-        .sheet(isPresented: $showingPaywall, onDismiss: {
-            permissionsUnlocked = true
-            withAnimation { page = Page.permissions.rawValue }
-        }) {
+        // Closing the paywall (buying, or "try my free alarms first")
+        // finishes onboarding.
+        .sheet(isPresented: $showingPaywall, onDismiss: { onDone() }) {
             PaywallView(context: .onboarding)
         }
-    }
-
-    /// The page the paywall sits after: the plan, or the concept page when
-    /// the quiz is off.
-    private var lastBeforePermissions: Int {
-        config.onboardingQuizEnabled ? Page.plan.rawValue : Page.concept.rawValue
     }
 
     /// Whether Continue (or a swipe forward) is allowed off this page.
@@ -134,15 +126,13 @@ struct OnboardingView: View {
     /// use "Allow" (or similar) on its button; the system alert is where the
     /// user decides.
     private var buttonTitle: String {
-        page == Page.permissions.rawValue ? L("Set up & finish") : L("Continue")
+        page == Page.permissions.rawValue ? L("Set up & continue") : L("Continue")
     }
 
     private func advance() {
         switch Page(rawValue: page) {
         case .concept where !config.onboardingQuizEnabled:
-            offerOrSkipToPermissions()
-        case .plan:
-            offerOrSkipToPermissions()
+            withAnimation { page = Page.permissions.rawValue }
         case .permissions:
             // All three prompts, back to back, in the order they matter:
             // alarms (the product), camera (the off switch), notifications
@@ -158,25 +148,21 @@ struct OnboardingView: View {
         }
     }
 
-    /// The plan is built; now the offer — before the permissions.
-    private func offerOrSkipToPermissions() {
-        if config.onboardingPaywallBeforePermissions, !onboardingPaywallShown, !storeManager.isPro {
-            onboardingPaywallShown = true
-            showingPaywall = true     // onDismiss moves to the permissions page
-        } else {
-            permissionsUnlocked = true
-            withAnimation { page = Page.permissions.rawValue }
-        }
-    }
-
-    /// Run the permission asks, then finish — whatever the user answered.
+    /// Run the permission asks, then close with the offer — whatever the
+    /// user answered. Once per install; Pro users and the remote-config
+    /// fallback placement (`ContentView`) skip straight into the app.
     private func request(_ ask: @escaping () async -> Void) {
         guard !requesting else { return }
         requesting = true
         Task {
             await ask()
             requesting = false
-            onDone()
+            if config.onboardingPaywallBeforePermissions, !onboardingPaywallShown, !storeManager.isPro {
+                onboardingPaywallShown = true
+                showingPaywall = true     // onDismiss → onDone()
+            } else {
+                onDone()
+            }
         }
     }
 }

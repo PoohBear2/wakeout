@@ -41,9 +41,10 @@ final class RemoteConfig: ObservableObject {
     @Published private(set) var freeAlarmLimit = 2
     /// Show the 3-question quiz + "building your plan" step in onboarding.
     @Published private(set) var onboardingQuizEnabled = true
-    /// Present the onboarding paywall inside onboarding, right after the plan
-    /// is built and BEFORE the three permission prompts (true), or after the
-    /// permissions as a sheet over the alarm list (false, the old placement).
+    /// Present the onboarding paywall inside onboarding as its closing
+    /// screen, right after the permission prompts (true), or as a sheet
+    /// over the alarm list once onboarding has closed (false, the old
+    /// placement).
     @Published private(set) var onboardingPaywallBeforePermissions = true
     /// Paywall blocks.
     @Published private(set) var paywallOutcomeFeatures = true
