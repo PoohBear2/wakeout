@@ -69,6 +69,10 @@ final class RemoteConfig: ObservableObject {
     /// only when non-empty; storefront-specific amounts belong in
     /// App Store Connect, this is just the headline figure.
     @Published private(set) var launchPriceNext = "$29.99"
+    /// The launch discount as a whole percent (17.99 vs 29.99 = 40). A
+    /// config value rather than a computation so it's right in every
+    /// storefront's currency. 0 hides the "n% OFF" badge.
+    @Published private(set) var launchPriceOffPercent = 40
     /// Optional one-liner under the plan cards.
     /// Keep it true; a fake countdown is worse than none.
     @Published private(set) var urgencyLine = ""
@@ -142,6 +146,7 @@ final class RemoteConfig: ObservableObject {
         dismissalsBeforeMonthlyDefault = max(0, int("dismissalsBeforeMonthlyDefault", dismissalsBeforeMonthlyDefault))
         urgencyLine = str("urgencyLine", urgencyLine)
         launchPriceNext = str("launchPriceNext", launchPriceNext)
+        launchPriceOffPercent = max(0, min(99, int("launchPriceOffPercent", launchPriceOffPercent)))
         if let iso = merged["launchPriceEndsAt"] as? String { launchPriceEndsAt = Self.endOfDay(iso) }
         return true
     }

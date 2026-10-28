@@ -227,6 +227,9 @@ struct PaywallView: View {
         case .general:
             return OnboardingQuiz.goal?.paywallHeadline ?? L("Own your mornings")
         case .onboarding:
+            if config.launchPriceActive, config.launchPriceOffPercent > 0 {
+                return L("Your plan is ready — lock in %d%% off", config.launchPriceOffPercent)
+            }
             return OnboardingQuiz.goal?.paywallHeadline ?? L("Your plan is ready")
         case .postAlarm:  return L("You did it. Keep the streak alive.")
         case .locked:     return store.hasEverBeenPro
@@ -309,6 +312,8 @@ struct PaywallView: View {
             PlanCard(
                 title: L("Yearly"),
                 price: (store.yearly?.displayPrice ?? "—") + L(" / yr"),
+                strikePrice: config.launchPriceActive && !config.launchPriceNext.isEmpty
+                    ? config.launchPriceNext + L(" / yr") : nil,
                 caption: yearlyCaption,
                 badge: yearlyBadge,
                 isSelected: selected == .yearly
@@ -322,6 +327,12 @@ struct PaywallView: View {
                 isSelected: selected == .monthly
             ) { selected = .monthly }
 
+            if let line = launchSavingsLine {
+                Text(line)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .multilineTextAlignment(.center)
+            }
             if !config.urgencyLine.isEmpty {
                 Text(config.urgencyLine)
                     .font(.caption.weight(.medium))
@@ -329,6 +340,14 @@ struct PaywallView: View {
                     .multilineTextAlignment(.center)
             }
         }
+    }
+
+    /// "Launch price: $17.99 instead of $29.99 — ends Dec 1" under the cards.
+    private var launchSavingsLine: String? {
+        guard config.launchPriceActive, let ends = config.launchPriceEndsAt,
+              let yearly = store.yearly, !config.launchPriceNext.isEmpty else { return nil }
+        return L("Launch price: %@ instead of %@ / yr — ends %@", yearly.displayPrice, config.launchPriceNext,
+                 ends.formatted(.dateTime.month(.abbreviated).day()))
     }
 
     /// "$1.50 / mo · billed yearly" — the yearly price spread over 12 months,
@@ -339,10 +358,15 @@ struct PaywallView: View {
         return L("%@ / mo · billed yearly", perMonth)
     }
 
-    /// Every number here is computed from the LIVE StoreKit prices, never
-    /// typed in: "SAVE 50%" (yearly vs. twelve months of monthly), or
-    /// "BEST VALUE" until the prices needed are known.
+    /// "LAUNCH · 40% OFF" while the launch price is on (the percent comes
+    /// from remote config and matches the price increase scheduled in App
+    /// Store Connect); otherwise "SAVE 50%" computed from the LIVE StoreKit
+    /// prices (yearly vs. twelve months of monthly), or "BEST VALUE" until
+    /// the prices needed are known.
     private var yearlyBadge: String {
+        if config.launchPriceActive, config.launchPriceOffPercent > 0 {
+            return L("LAUNCH · %d%% OFF", config.launchPriceOffPercent)
+        }
         if let pct = Self.percentOff(store.yearly?.price, versus: store.monthly.map { $0.price * 12 }) {
             return L("SAVE %d%%", pct)
         }
@@ -475,6 +499,9 @@ private struct FeatureRow: View {
 private struct PlanCard: View {
     let title: String
     let price: String
+    /// The regular price, shown struck through above the live price while
+    /// the launch price is on.
+    var strikePrice: String? = nil
     let caption: String
     let badge: String?
     let isSelected: Bool
@@ -503,11 +530,20 @@ private struct PlanCard: View {
                     Text(caption).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                Text(price)
-                    .font(.title3.weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize()
+                VStack(alignment: .trailing, spacing: 1) {
+                    if let strikePrice {
+                        Text(strikePrice)
+                            .font(.caption)
+                            .strikethrough()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Text(price)
+                        .font(.title3.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                .fixedSize()
             }
             .padding()
             .background(.ultraThinMaterial,
