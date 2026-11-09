@@ -907,12 +907,24 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// Start a check for this alarm if it asks for one. Returns true when a
     /// check is now pending.
     private func startWakeCheckIfNeeded(for alarm: Alarm) -> Bool {
-        guard alarm.wakeCheckMinutes > 0, !alarm.isBedtime, alarmKitActive else { return false }
+        guard alarm.wakeCheckMinutes > 0, !alarm.isBedtime else { return false }
+        // The re-ring is a system alarm; without AlarmKit there is nothing to
+        // ring, so no check. (DEBUG builds may run the rest of the flow in
+        // the Simulator with `-debugWakeCheckWithoutAlarmKit 1`.)
+        #if DEBUG
+        let canRering = alarmKitActive || UserDefaults.standard.bool(forKey: "debugWakeCheckWithoutAlarmKit")
+        #else
+        let canRering = alarmKitActive
+        #endif
+        guard canRering else { return false }
         let due = Date().addingTimeInterval(TimeInterval(alarm.wakeCheckMinutes * 60))
         let check = WakeCheck(alarmID: alarm.id, dueAt: due,
                               deadline: due.addingTimeInterval(Self.wakeCheckAnswerWindow))
         wakeCheck = check
         if let data = try? JSONEncoder().encode(check) { defaults.set(data, forKey: wakeCheckKey) }
+        #if DEBUG
+        DebugHooks.log("👀 wake-up check armed: asks at \(due), re-rings at \(check.deadline)")
+        #endif
 
 #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
@@ -937,7 +949,11 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         let trigger = UNTimeIntervalNotificationTrigger(
             timeInterval: max(1, due.timeIntervalSinceNow), repeats: false)
         UNUserNotificationCenter.current().add(
-            UNNotificationRequest(identifier: wakeCheckNotificationID, content: content, trigger: trigger))
+            UNNotificationRequest(identifier: wakeCheckNotificationID, content: content, trigger: trigger)) { error in
+            #if DEBUG
+            DebugHooks.log("👀 wake-up check notification scheduled" + (error.map { ": FAILED \($0)" } ?? ""))
+            #endif
+        }
         return true
     }
 
@@ -946,6 +962,9 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     func confirmAwake() {
         guard let check = wakeCheck, check.isDue else { return }
         let id = check.alarmID
+        #if DEBUG
+        DebugHooks.log("👀 wake-up check answered: re-ring cancelled")
+        #endif
         clearWakeCheck(cancelGuard: true)
         if let alarm = store?.alarms.first(where: { $0.id == id }) {
             disableIfOneOff(alarm)
@@ -1036,6 +1055,7 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         alarmKitCancelRearm(alarm.id)
         stats?.abandonOpenEvent()   // stays a missed fire; next ring starts fresh
         clearUnsatisfied()
+        if wakeCheck?.alarmID == alarm.id { clearWakeCheck(cancelGuard: false) }
         defaults.removeObject(forKey: surpriseChoiceKey(alarm.id))
         offerAfterCelebration = false
         refreshExpectedFire(for: alarm)

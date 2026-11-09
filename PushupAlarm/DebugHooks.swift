@@ -15,6 +15,9 @@ import SwiftUI
 ///   -debugPaywall <context>    open the paywall (a `PaywallContext` raw value)
 ///   -debugPractice <exercise>  start a practice session
 ///   -debugRing <exercise>      ring an alarm with that exercise right now
+///   -debugRingWakeCheck <min>  …with a wake-up check that many minutes out
+///   -debugRingGentle <sec>     …with gentle wake-up over that many seconds
+///   -debugTraceVolume 1        print the ring volume every 0.5 s
 ///   -debugScreen <name>        editor | sounds | exercise | quick | picker
 ///   -debugWakeCheck <seconds>  start a wake-up check due in that many seconds
 ///   -debugLanguage <code>      pick a language exactly as the Settings
@@ -26,6 +29,21 @@ import SwiftUI
 /// arguments: an argument outranks the saved value on every read, so the
 /// in-app setting would appear stuck for as long as that process lives.
 enum DebugHooks {
+    /// Append a line to Documents/debug.log (and print it): the Simulator's
+    /// stdout is not reliably readable from the command line, a file is.
+    static func log(_ line: String) {
+        print(line)
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let url = dir.appendingPathComponent("debug.log")
+        let stamp = Date().formatted(.dateTime.hour().minute().second())
+        let data = Data("\(stamp) \(line)\n".utf8)
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(data); try? h.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
     private static func string(_ key: String) -> String? {
         UserDefaults.standard.string(forKey: key)
     }
@@ -64,7 +82,13 @@ enum DebugHooks {
             var alarm = Alarm(hour: 7, minute: 0, difficulty: .standard, exercise: exercise)
             alarm.amount = exercise.kind == .hold ? 20 : min(6, exercise.defaultAmount(for: .standard))
             alarm.wakeCheckMinutes = UserDefaults.standard.integer(forKey: "debugRingWakeCheck")
+            alarm.gentleWakeSeconds = UserDefaults.standard.integer(forKey: "debugRingGentle")
             engine.debugRing(alarm)
+        }
+        // `-debugConfirmAwakeAfter N`: answer "I'm up" N seconds after launch.
+        let confirm = UserDefaults.standard.double(forKey: "debugConfirmAwakeAfter")
+        if confirm > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + confirm) { engine.confirmAwake() }
         }
         let wake = UserDefaults.standard.double(forKey: "debugWakeCheck")
         if wake > 0 { engine.debugStartWakeCheck(dueIn: wake) }

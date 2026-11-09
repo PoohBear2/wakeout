@@ -343,7 +343,10 @@ final class ExerciseDetector: ObservableObject {
             case .pushup, .squat, .lunge, .situp, .burpee: RepSounds.shared.bottom()
             default: break
             }
-        case .rep:
+        case .rep(let n):
+            #if DEBUG
+            if UserDefaults.standard.bool(forKey: "debugTraceVolume") { DebugHooks.log("✅ rep \(n) (ding)") }
+            #endif
             RepSounds.shared.rep()
         case .holdBegan:
             RepSounds.shared.bottom()

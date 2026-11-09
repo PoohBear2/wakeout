@@ -91,6 +91,8 @@ struct CelebrationView: View {
                     .font(.system(size: 30, weight: .bold))
                     .tracking(-0.5)
                     .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
                     .padding(.horizontal, 16)

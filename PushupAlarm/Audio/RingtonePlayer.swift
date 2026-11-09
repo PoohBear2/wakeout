@@ -110,9 +110,32 @@ final class RingtonePlayer: NSObject {
             }
             ringPlayer = player
             isRinging = true
+            #if DEBUG
+            startVolumeTrace()
+            #endif
         } catch {
         }
     }
+
+    #if DEBUG
+    /// `-debugTraceVolume 1`: print the ring player's volume every half
+    /// second, so the gentle wake-up ramp (and the dips for rep dings) can
+    /// be checked from the console.
+    private var volumeTrace: Timer?
+    private func startVolumeTrace() {
+        guard UserDefaults.standard.bool(forKey: "debugTraceVolume"), volumeTrace == nil else { return }
+        let started = Date()
+        volumeTrace = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, let player = self.ringPlayer, self.isRinging else {
+                    timer.invalidate(); self?.volumeTrace = nil; return
+                }
+                DebugHooks.log(String(format: "🔊 t=%5.1f volume=%.2f ramp=%.2f playing=%d",
+                             Date().timeIntervalSince(started), player.volume, self.rampLevel(), player.isPlaying ? 1 : 0))
+            }
+        }
+    }
+    #endif
 
     /// Momentarily drop the ringtone's volume so a short feedback sound
     /// (the rep dings) is clearly LOUDER than the alarm, then fade back up.

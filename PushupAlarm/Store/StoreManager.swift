@@ -311,6 +311,9 @@ final class StoreManager: ObservableObject {
         // subscriber would be treated as free for that moment — long enough
         // for the alarm sync to swap their sounds out and back in.
         isPro = UserDefaults.standard.bool(forKey: Self.lastKnownProKey)
+        #if DEBUG
+        if DebugHooks.forcePro { isPro = true }   // `-debugPro 1`, from the first frame
+        #endif
         updatesTask = observeTransactionUpdates()
     }
 
