@@ -206,7 +206,7 @@ struct CelebrationView: View {
                     .background(.white.opacity(0.22), in: Capsule())
             }
             if locked {
-                Label(L("Your coach spotted one thing to fix. It's waiting in the Coach tab."),
+                Label(L("Your coach has a tip. See it in the Coach tab."),
                       systemImage: "lock.fill")
                     .font(.subheadline.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)

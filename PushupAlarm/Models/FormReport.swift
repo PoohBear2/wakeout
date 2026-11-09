@@ -154,48 +154,46 @@ enum FormTip: String, Codable, CaseIterable {
         switch self {
         case .great:
             return exercise.kind == .hold
-                ? L("Rock solid. Straight line from shoulders to heels the whole way.")
+                ? L("Rock solid. One straight line the whole way.")
                 : L("Great form. Full, even reps at a steady pace.")
         case .greatShort:
-            return L("Clean reps. Do 3 or more to get depth feedback too.")
+            return L("Clean reps. Do 3+ for depth feedback.")
         case .unevenDepth:
-            return L("Some reps were shallower than others. Pick one depth and hit it every time.")
+            return L("Depth varied. Hit the same depth every rep.")
         case .fading:
-            return L("Your last reps were shallower than your first. Slow down near the end and keep the same depth.")
+            return L("Your last reps got shallow. Keep the depth to the end.")
         case .tooFast:
-            return exercise == .pushup
-                ? L("You're dropping into each rep. Take about two seconds to lower yourself.")
-                : L("You're dropping into each rep. Take about two seconds on the way down.")
+            return L("Too fast on the way down. Lower for two seconds.")
         case .lockout:
-            return L("Your arms never fully straightened. Push all the way up until your arms are straight.")
+            return L("Arms stayed bent at the top. Push until they're straight.")
         case .goDeeper:
             return exercise == .lunge
-                ? L("Your lunges stopped high. Lower until your back knee is close to the floor.")
-                : L("Your squats stopped above knee height. Sit back until your hips are level with your knees, heels down.")
+                ? L("Lunges stopped high. Lower your back knee near the floor.")
+                : L("Squats stopped high. Sit back until hips reach knee height.")
         case .kneesIn:
-            return L("Your knees drifted inward at the bottom. Push them out so they track over your toes.")
+            return L("Knees caved in. Push them out over your toes.")
         case .reachHigher:
-            return L("Your hands stopped around head height. Finish each jack with your arms fully overhead.")
+            return L("Hands stopped at head height. Reach fully overhead.")
         case .feetWider:
-            return L("Your feet barely left shoulder width. Jump them out wider than your shoulders.")
+            return L("Feet stayed narrow. Jump them wider than your shoulders.")
         case .kneesHigher:
-            return L("Your knees stayed below hip height. Drive each knee up until your thigh is level with the floor.")
+            return L("Knees stayed low. Drive them up to hip height.")
         case .standTall:
-            return L("You started the next rep before standing up. Finish every burpee tall, hips and knees straight.")
+            return L("You didn't stand all the way up. Finish each burpee tall.")
         case .comeUpHigher:
-            return L("You stopped partway up. Curl up until your chest is close to your thighs.")
+            return L("You stopped partway. Curl up until chest meets thighs.")
         case .lowerSlowly:
-            return L("You're falling back to the floor. Take about two seconds to lower down. That's where the work is.")
+            return L("You're dropping back. Lower for two seconds.")
         case .hipsSagging:
-            return L("Your hips sagged below the line. Squeeze your glutes and tuck your tailbone to lift them.")
+            return L("Hips sagged. Squeeze your glutes to lift them.")
         case .hipsHigh:
-            return L("Your hips were too high. Lower them until shoulders, hips and heels make one line.")
+            return L("Hips too high. Lower them into one straight line.")
         case .longerHolds:
             if let hold {
-                return L("You held it in %d parts; the longest was %d seconds. Next time, make the first hold longer before you rest.",
+                return L("%d holds, longest %d sec. Make the first one longer.",
                          hold.segments.count, Int(hold.longest.rounded()))
             }
-            return L("Lots of short holds. Next time, make the first hold longer before you rest.")
+            return L("Lots of short holds. Make the first one longer.")
         }
     }
 }

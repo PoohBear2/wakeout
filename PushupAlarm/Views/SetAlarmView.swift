@@ -244,7 +244,7 @@ struct SetAlarmView: View {
                 }
             }
             if surprise {
-                Text(L("Each exercise comes with its usual amount for this level."))
+                Text(L("Each exercise uses its usual amount."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -322,9 +322,9 @@ struct SetAlarmView: View {
                 }
             }
             Text(wakeCheckMinutes > 0
-                 ? L("%d minutes after you finish, Wakeout asks “Still up?”. Tap “I’m up” within %d seconds or the alarm rings again.",
+                 ? L("Asks “Still up?” %d min after you finish. No tap in %d sec and it rings again.",
                      wakeCheckMinutes, Int(AlarmEngine.wakeCheckAnswerWindow))
-                 : L("For mornings you crawl back into bed. Asks “Still up?” after the alarm."))
+                 : L("Checks you're still up after the alarm."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

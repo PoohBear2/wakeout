@@ -197,7 +197,7 @@ private struct OnboardingCatalogPage: View {
             .frame(maxWidth: 380)
             .glassCard(cornerRadius: 28)
             .shadow(color: Theme.indigo.opacity(0.20), radius: 18, y: 8)
-            Text(L("The camera counts every rep and coaches your form. No snooze, no fake-outs."))
+            Text(L("The camera counts every rep. No snooze."))
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

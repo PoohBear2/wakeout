@@ -290,7 +290,7 @@ struct ExerciseChallengeView: View {
             .multilineTextAlignment(.leading)
             .labelStyle(SetupLabelStyle())
             if isHold {
-                Text(L("Need a break? Drop down. The clock keeps your time."))
+                Text(L("Need a break? Your time is kept."))
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.75))
                     .multilineTextAlignment(.center)
@@ -392,7 +392,7 @@ struct ExerciseChallengeView: View {
         case .holdStart:
             return (L("Hold it there…"), "checkmark.circle.fill", .good)
         case .showWholeBody:
-            return (L("Step back so your whole body fits"), "arrow.up.left.and.arrow.down.right", .fix)
+            return (L("Step back to fit in frame"), "arrow.up.left.and.arrow.down.right", .fix)
         case .showFeet:
             return (L("Show your feet"), "shoeprints.fill", .fix)
         case .comeCloser:
@@ -400,7 +400,7 @@ struct ExerciseChallengeView: View {
         case .showArms:
             return (L("Show both elbows"), "exclamationmark.triangle.fill", .fix)
         case .roomOverhead:
-            return (L("Step back: leave room for your arms"), "arrow.up.to.line", .fix)
+            return (L("Step back: room for your arms"), "arrow.up.to.line", .fix)
         case .getInStart:
             return (exercise.startLine, "figure.stand", .wait)
         case .sideOn:
@@ -412,7 +412,7 @@ struct ExerciseChallengeView: View {
         case .straighten:
             return (L("Straighten your body"), "minus", .fix)
         case .resting:
-            return (L("Paused. Get back in when you're ready"), "pause.fill", .wait)
+            return (L("Paused. Jump back in anytime"), "pause.fill", .wait)
         case .phoneMoving:
             return (L("Keep the phone still"), "iphone.radiowaves.left.and.right", .fix)
         }

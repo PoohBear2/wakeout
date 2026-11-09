@@ -12,7 +12,13 @@ enum AppTab: Hashable {
 /// knows what else is showing.
 @MainActor
 final class AppRouter: ObservableObject {
-    @Published var tab: AppTab = .alarms
+    /// Changing the language rebuilds the whole view tree (and this router
+    /// with it); the tab is remembered here so the user stays where they
+    /// were — on Settings, now in the new language.
+    private static var lastTab: AppTab = .alarms
+    @Published var tab: AppTab = AppRouter.lastTab {
+        didSet { AppRouter.lastTab = tab }
+    }
     /// The paywall sheet, tagged with WHY it was opened. nil = not showing.
     @Published var paywall: PaywallContext?
     /// The exercise being practised full-screen. nil = not practising.

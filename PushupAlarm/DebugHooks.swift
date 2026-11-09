@@ -17,7 +17,14 @@ import SwiftUI
 ///   -debugRing <exercise>      ring an alarm with that exercise right now
 ///   -debugScreen <name>        editor | sounds | exercise | quick | picker
 ///   -debugWakeCheck <seconds>  start a wake-up check due in that many seconds
+///   -debugLanguage <code>      pick a language exactly as the Settings
+///                              picker does (en es fr de pt zh ja hi)
+///   -debugSwitchLanguage <code> switch to it 4 s after launch, live
 ///   -simulatePose <mode>       good | sloppy | idle (see ExerciseDetector)
+///
+/// NEVER pass the app's own storage keys (e.g. -appLanguage.v1) as launch
+/// arguments: an argument outranks the saved value on every read, so the
+/// in-app setting would appear stuck for as long as that process lives.
 enum DebugHooks {
     private static func string(_ key: String) -> String? {
         UserDefaults.standard.string(forKey: key)
@@ -31,6 +38,14 @@ enum DebugHooks {
     @MainActor
     static func apply(router: AppRouter, store: AlarmStore, stats: StatsStore, engine: AlarmEngine) {
         if UserDefaults.standard.bool(forKey: "debugSeed") { seed(store: store, stats: stats) }
+        if let raw = string("debugLanguage"), let lang = AppLanguage(rawValue: raw),
+           L10n.shared.language != lang {
+            L10n.shared.language = lang
+        }
+        if let raw = string("debugSwitchLanguage"), let lang = AppLanguage(rawValue: raw),
+           L10n.shared.language != lang {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { L10n.shared.language = lang }
+        }
 
         switch string("debugTab") {
         case "exercises": router.tab = .exercises

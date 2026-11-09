@@ -201,7 +201,7 @@ struct CoachView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .background(AppBackdrop(tint: CoachTheme.cyan))
+            .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)
         }
     }
@@ -231,7 +231,7 @@ struct CoachView: View {
             Text("🎯").font(.system(size: 50))
             Text(L("No reviews yet"))
                 .font(.title3.weight(.heavy))
-            Text(L("Finish a workout and your coach tells you the one thing to fix, and what you nailed."))
+            Text(L("Finish a workout to get your first tip."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -340,7 +340,7 @@ struct CoachChatScreen: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 36)
-                Text(L("Your workout reviews still work: they come from the camera, not from chat."))
+                Text(L("Workout reviews still work without chat."))
                     .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 36)

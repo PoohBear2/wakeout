@@ -6,19 +6,19 @@ struct SupportView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text(L("The alarm that only turns off once you've done your exercise. Here's how to get the most out of it, and what to do if something isn't working."))
+                Text(L("The alarm that turns off once you've done your exercise. Here's how to use it and fix common problems."))
                     .font(.body)
 
                 LegalSection(L("How do I turn off the alarm?")) {
-                    Text(L("Do your exercise. When the alarm rings, the camera opens and counts your reps (or times your plank). The alarm keeps ringing until you hit the target."))
+                    Text(L("Do your exercise. The camera counts your reps, and the alarm rings until you hit the target."))
                 }
 
                 LegalSection(L("The camera isn't counting my reps")) {
-                    Bullet(L("Put the phone where the setup card shows: on its side on the floor for push-ups, planks and sit-ups; leaning upright a few steps away for standing moves. Then take the start position."))
+                    Bullet(L("Place the phone as the setup card shows, then take the start position."))
                     Bullet(L("Make sure the room isn't too dark."))
-                    Bullet(L("Watch the pill at the bottom: it turns green when you're tracked and tells you what to fix when you're not."))
+                    Bullet(L("The pill at the bottom turns green when you're tracked."))
                     Bullet(L("Go all the way down and all the way up. A full range of motion registers a rep."))
-                    Bullet(L("Still not counting? Make sure the room is bright and your whole body fits in the frame, feet included for standing moves."))
+                    Bullet(L("Make sure the room is bright and your whole body is in frame."))
                 }
 
                 LegalSection(L("The alarm didn't ring / wasn't loud")) {
@@ -28,7 +28,7 @@ struct SupportView: View {
                 }
 
                 LegalSection(L("Do I have to do a plank in one go?")) {
-                    Text(L("No. The plank is counted in total seconds. Drop down for a break whenever you need to: the clock pauses and picks up where it left off."))
+                    Text(L("No. It counts total seconds, and a break only pauses the clock."))
                 }
 
                 LegalSection(L("Can I snooze?")) {
@@ -36,11 +36,11 @@ struct SupportView: View {
                 }
 
                 LegalSection(L("Sounds, difficulty, and reps")) {
-                    Text(L("Tap an alarm to edit it. Set the time, repeat days, the exercise, its level and amount, and pick a sound (tap to hear it)."))
+                    Text(L("Tap an alarm to change its time, days, exercise and sound."))
                 }
 
                 LegalSection(L("Pro and purchases")) {
-                    Bullet(L("Basic is free: one alarm, push-ups and squats, the classic sounds. Pro unlocks every exercise and sound, more alarms, wake-up check, full stats, and your coach on every session. Choose an auto-renewing yearly or monthly plan."))
+                    Bullet(L("Basic is free: one alarm, push-ups and squats. Pro unlocks everything else, on a yearly or monthly plan."))
                     Bullet(L("Restore: Settings → Restore Purchases."))
                     Bullet(L("Manage or cancel: iPhone Settings → your name → Subscriptions."))
                     Bullet(L("Refunds are handled by Apple at reportaproblem.apple.com."))

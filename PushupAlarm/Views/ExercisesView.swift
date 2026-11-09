@@ -39,7 +39,7 @@ struct ExercisesView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .background(SeasonalBackdrop(season: season, subtle: true))
+            .background(SeasonalBackdrop(season: Season.current))
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $detail) { ExerciseDetailView(exercise: $0) }
         }
@@ -133,8 +133,8 @@ struct ExerciseDetailView: View {
             Text(exercise.tagline)
                 .font(.title3.weight(.heavy))
                 .multilineTextAlignment(.center)
-            Text(exercise.kind == .hold ? L("Counted in seconds. Rest whenever you need to: your time is kept.")
-                                        : L("Counted by the camera, rep by rep. Sloppy reps don't count."))
+            Text(exercise.kind == .hold ? L("Counted in seconds. Breaks don't reset it.")
+                                        : L("The camera counts. Only clean reps count."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

@@ -930,7 +930,7 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         // the only prompt; the re-ring happens either way.)
         let content = UNMutableNotificationContent()
         content.title = L("Still up?")
-        content.body = L("Open Wakeout and tap “I’m up” within %d seconds, or your alarm rings again.",
+        content.body = L("Tap “I’m up” within %d seconds or your alarm rings again.",
                          Int(Self.wakeCheckAnswerWindow))
         content.sound = .default
         content.interruptionLevel = .timeSensitive

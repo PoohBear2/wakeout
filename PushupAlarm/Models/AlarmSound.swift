@@ -99,12 +99,17 @@ enum SoundCategory: String, CaseIterable, Identifiable {
 /// repeats them until the challenge is done.
 struct AlarmSound: Identifiable, Hashable {
     let id: String
-    let displayName: String
+    /// The English name (bundled sounds) or the file's name (imports).
+    let name: String
     let fileName: String
     var category: SoundCategory = .default
     /// Calm tones reserved for the bedtime alarm — never offered in the
     /// wake-up picker, never Pro-gated.
     var bedtimeOnly = false
+
+    /// The name to show, in the app's language. An imported song keeps the
+    /// name its file has.
+    var displayName: String { isCustom ? name : L(name) }
 
     /// Imported sounds live under `custom:` ids and in Application Support.
     var isCustom: Bool { id.hasPrefix(Self.customPrefix) }
@@ -165,7 +170,7 @@ struct AlarmSound: Identifiable, Hashable {
             return .default
         }
         if let byID = bundled.first(where: { $0.id == stored }) { return byID }
-        if let byName = bundled.first(where: { $0.displayName.caseInsensitiveCompare(stored) == .orderedSame }) { return byName }
+        if let byName = bundled.first(where: { $0.name.caseInsensitiveCompare(stored) == .orderedSame }) { return byName }
         return .default
     }
 
@@ -208,7 +213,7 @@ struct AlarmSound: Identifiable, Hashable {
             }
             .map { url in
                 AlarmSound(id: customPrefix + url.lastPathComponent,
-                           displayName: url.deletingPathExtension().lastPathComponent,
+                           name: url.deletingPathExtension().lastPathComponent,
                            fileName: url.lastPathComponent,
                            category: .myOwn)
             }
@@ -229,7 +234,7 @@ struct AlarmSound: Identifiable, Hashable {
         }
         try FileManager.default.copyItem(at: source, to: dest)
         return AlarmSound(id: customPrefix + name,
-                          displayName: dest.deletingPathExtension().lastPathComponent,
+                          name: dest.deletingPathExtension().lastPathComponent,
                           fileName: name, category: .myOwn)
     }
 
@@ -241,19 +246,19 @@ struct AlarmSound: Identifiable, Hashable {
     // MARK: - Bundled catalogue
 
     private static func s(_ id: String, _ name: String, _ cat: SoundCategory, ext: String = "caf") -> AlarmSound {
-        AlarmSound(id: id, displayName: name, fileName: "\(id).\(ext)", category: cat)
+        AlarmSound(id: id, name: name, fileName: "\(id).\(ext)", category: cat)
     }
 
     /// The full bundled library. The first entry is the free-tier default.
     static let bundled: [AlarmSound] = [
         // Default — the original six.
-        AlarmSound(id: "default", displayName: "Classic", fileName: "alarm_loop.caf", category: .default),
-        AlarmSound(id: "radar",   displayName: "Radar",   fileName: "radar.caf",  category: .default),
-        AlarmSound(id: "chimes",  displayName: "Chimes",  fileName: "chimes.caf", category: .default),
-        AlarmSound(id: "beacon",  displayName: "Beacon",  fileName: "beacon.caf", category: .default),
-        AlarmSound(id: "pulse",   displayName: "Pulse",   fileName: "pulse.caf",  category: .default),
-        AlarmSound(id: "sonar",   displayName: "Sonar",   fileName: "sonar.caf",  category: .default),
-        AlarmSound(id: "dusk",    displayName: "Dusk",    fileName: "dusk.caf",   category: .calm, bedtimeOnly: true),
+        AlarmSound(id: "default", name: "Classic", fileName: "alarm_loop.caf", category: .default),
+        AlarmSound(id: "radar",   name: "Radar",   fileName: "radar.caf",  category: .default),
+        AlarmSound(id: "chimes",  name: "Chimes",  fileName: "chimes.caf", category: .default),
+        AlarmSound(id: "beacon",  name: "Beacon",  fileName: "beacon.caf", category: .default),
+        AlarmSound(id: "pulse",   name: "Pulse",   fileName: "pulse.caf",  category: .default),
+        AlarmSound(id: "sonar",   name: "Sonar",   fileName: "sonar.caf",  category: .default),
+        AlarmSound(id: "dusk",    name: "Dusk",    fileName: "dusk.caf",   category: .calm, bedtimeOnly: true),
 
         // Loud — diabolical.
         s("air_raid_siren",   "Air Raid Siren",        .loud),

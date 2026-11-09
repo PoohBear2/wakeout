@@ -14,13 +14,16 @@ struct SeasonalBackdrop: View {
     var subtle: Bool = false
     /// Particles only, no colour wash — for layering over a camera feed.
     var transparent: Bool = false
+    /// Particles only, drawn IN FRONT of the app's own screens (a few flakes
+    /// drifting over the cards), in ink that reads on the current scheme.
+    var overlay: Bool = false
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
-            if !transparent {
+            if !transparent && !overlay {
                 LinearGradient(colors: season.backdropColors(dark: scheme == .dark),
                                startPoint: .top, endPoint: .bottom)
                 RadialGradient(colors: [season.accent.opacity(scheme == .dark ? 0.22 : 0.18), .clear],
@@ -44,10 +47,10 @@ struct SeasonalBackdrop: View {
     private func particleCanvas(time: TimeInterval) -> some View {
         Canvas(rendersAsynchronously: true) { ctx, size in
             let field = ParticleField(style: season.particles,
-                                      count: transparent ? 12 : (subtle ? 18 : 32),
+                                      count: overlay ? 10 : transparent ? 12 : (subtle ? 26 : 38),
                                       colors: season.accentColors,
                                       dark: scheme == .dark || transparent,
-                                      alpha: subtle ? 0.4 : 0.65)
+                                      alpha: overlay ? 0.6 : (subtle ? 0.75 : 0.95))
             field.draw(in: &ctx, size: size, time: time)
         }
     }
@@ -110,7 +113,7 @@ struct ParticleField {
             switch kind {
             case .snow:
                 local.rotate(by: .radians(spin * 0.5))
-                drawSnowflake(&local, radius: s * 1.6, alpha: a * 0.55)
+                drawSnowflake(&local, radius: s * 1.9, alpha: a * 0.9)
             case .petal:
                 local.rotate(by: .radians(spin))
                 drawPetal(&local, size: s, alpha: a, seed: i)
@@ -125,12 +128,14 @@ struct ParticleField {
     }
 
     private func drawSnowflake(_ ctx: inout GraphicsContext, radius r: Double, alpha a: Double) {
-        let ink = dark ? Color.white : Color(hex: 0x8CC4FF)
+        // On a light backdrop a pale flake vanishes: use a clear winter
+        // blue there, white on dark.
+        let ink = dark ? Color.white : Color(hex: 0x4E9BF0)
         ctx.fill(Path(ellipseIn: CGRect(x: -r, y: -r, width: r * 2, height: r * 2)),
-                 with: .color(Color.white.opacity(a * (dark ? 0.08 : 0.16))))
+                 with: .color((dark ? Color.white : Color(hex: 0x9CCBFF)).opacity(a * (dark ? 0.10 : 0.22))))
         let detailed = r > 7
         ctx.stroke(Self.snowflake(radius: r, branches: detailed ? 2 : 1), with: .color(ink.opacity(a)),
-                   style: StrokeStyle(lineWidth: max(0.8, r * 0.14), lineCap: .round, lineJoin: .round))
+                   style: StrokeStyle(lineWidth: max(1.1, r * 0.16), lineCap: .round, lineJoin: .round))
         if detailed {
             ctx.fill(Path(ellipseIn: CGRect(x: -r * 0.12, y: -r * 0.12, width: r * 0.24, height: r * 0.24)),
                      with: .color(ink.opacity(a)))

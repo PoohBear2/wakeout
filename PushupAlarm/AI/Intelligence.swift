@@ -43,7 +43,7 @@ enum Intelligence {
 
     /// User-facing reason shown when the AI Coach can't run.
     static var unavailableReason: String {
-        L("Chat runs entirely on your device and needs an Apple Intelligence-capable iPhone, with Apple Intelligence turned on in Settings.")
+        L("Chat runs on your phone and needs Apple Intelligence turned on.")
     }
 
     /// Generate up to `count` short, uplifting affirmations in the given

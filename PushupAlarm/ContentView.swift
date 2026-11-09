@@ -39,9 +39,13 @@ struct ContentView: View {
     /// can't present at once — and handed over the instant practice is gone.
     @State private var practiceCoverUp = false
 
+    /// Read here so that pinning a season in Settings re-renders every tab
+    /// (wallpaper, particles, accent) the moment it changes.
+    @AppStorage(Season.overrideKey) private var seasonOverride = ""
     private var season: Season { Season.current }
 
     var body: some View {
+        let _ = seasonOverride
         TabView(selection: $router.tab) {
             AlarmsView(permissions: permissions, onboarded: onboarded)
                 .tabItem { Label(L("Alarms"), systemImage: "alarm.fill") }
@@ -60,6 +64,12 @@ struct ContentView: View {
                 .tag(AppTab.settings)
         }
         .tint(season.accent)
+        // A few of the season's particles drift in FRONT of the screens too,
+        // so the season is visible even where cards cover the wallpaper.
+        .overlay {
+            SeasonalBackdrop(season: season, overlay: true)
+                .allowsHitTesting(false)
+        }
         .environmentObject(router)
         .onReceive(NotificationCenter.default.publisher(
             for: UIApplication.didBecomeActiveNotification)) { _ in
@@ -434,7 +444,7 @@ struct AlarmsView: View {
             Text(L("No alarms yet"))
                 .font(.title3.weight(.heavy))
                 .padding(.top, 4)
-            Text(L("Set one, and tomorrow you move before you snooze."))
+            Text(L("Set one and move before you snooze."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

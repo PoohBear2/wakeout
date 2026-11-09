@@ -252,11 +252,11 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
     var setupLine: String {
         switch self {
         case .pushup:
-            return L("Prop your phone on its side on the floor and face it.")
+            return L("Phone on its side on the floor, facing you.")
         case .plank, .situp:
-            return L("Prop your phone on its side on the floor and lie side-on to it.")
+            return L("Phone on its side on the floor. Lie side-on to it.")
         case .squat, .jumpingJack, .lunge, .highKnees, .burpee:
-            return L("Lean your phone upright and step back until your whole body fits.")
+            return L("Stand the phone upright. Step back until you fit.")
         }
     }
 

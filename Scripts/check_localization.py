@@ -44,6 +44,13 @@ for pattern in (f'{root}/PushupAlarm/**/*.swift', f'{root}/PushupWidget/**/*.swi
         for m in re.finditer(r'\bL\("((?:[^"\\]|\\.)*)"', s):
             used.add(unesc(m.group(1)))
 
+# Sound names are looked up through L(name) at display time.
+sounds = open(f'{root}/PushupAlarm/Models/AlarmSound.swift', encoding='utf-8').read()
+for m in re.finditer(r'\bs\("[^"]+",\s*"((?:[^"\\]|\\.)*)"', sounds):
+    used.add(unesc(m.group(1)))
+for m in re.finditer(r'AlarmSound\(id: "[^"]+",\s*name: "((?:[^"\\]|\\.)*)"', sounds):
+    used.add(unesc(m.group(1)))
+
 out = {}
 for n, ks in langs.items():
     dups = sorted({k for k in ks if ks.count(k) > 1})

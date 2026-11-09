@@ -90,7 +90,7 @@ struct SettingsView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .background(SeasonalBackdrop(subtle: true))
+            .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)
             // While the paywall sheet is up IT owns the error alert.
             .storeErrorAlert(storeManager, enabled: router.paywall == nil)
@@ -110,7 +110,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L("Wakeout Pro is active"))
                             .font(.headline.weight(.heavy))
-                        Text(L("Every exercise, every sound, your coach on every session."))
+                        Text(L("Every exercise, every sound, every tip."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -129,13 +129,13 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L("You're on Wakeout Basic"))
                             .font(.headline.weight(.heavy))
-                        Text(L("Free forever: one alarm, push-ups and squats, the classic sounds."))
+                        Text(L("Free forever: one alarm, push-ups, squats."))
                             .font(.caption)
                             .foregroundStyle(.white.opacity(0.9))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Text(L("Pro adds every exercise, 100+ sounds, your coach on every session, wake-up check and more alarms."))
+                Text(L("Pro adds every exercise, 100+ sounds and your coach."))
                     .font(.subheadline.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
                 Button { router.paywall = .general } label: {

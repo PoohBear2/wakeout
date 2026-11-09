@@ -250,28 +250,28 @@ struct PaywallView: View {
             return L("Go yearly and save, or pay monthly. Cancel anytime.")
         case .onboarding:
             if let wake = OnboardingQuiz.wakeTimeText {
-                return L("Wakeout will get you up at %@. Go Pro for every exercise and sound, or keep Basic. It's free forever.", wake)
+                return L("Up at %@, every day. Go Pro, or keep Basic free.", wake)
             }
-            return L("Go Pro for every exercise and sound, or keep Basic. It's free forever.")
+            return L("Go Pro, or keep Basic free forever.")
         case .postAlarm:
-            return L("Pro keeps mornings fresh: new exercises, new sounds, and your coach after every one.")
+            return L("New exercises, new sounds, and a tip after every workout.")
         case .locked:
             if store.hasEverBeenPro {
                 return L("Your Pro plan has ended. Pick a plan to switch your alarms back on.")
             }
             return L("No alarm will ring until you choose a plan. Go yearly and save, or pay monthly.")
         case .secondAlarm:
-            return L("Basic includes one alarm. Pro lets you set as many as you need: weekdays, weekends, naps.")
+            return L("Basic has one alarm. Pro has as many as you need.")
         case .exercise:
-            return L("Jumping jacks, planks, sit-ups, lunges, high knees, burpees, or a surprise every morning.")
+            return L("Six more exercises, or a surprise every morning.")
         case .sound:
-            return L("100+ sounds, from birdsong to air-raid sirens. Or bring your own song.")
+            return L("100+ sounds, or your own songs.")
         case .coach:
-            return L("One clear tip after every workout, with your history, so each morning is a little better.")
+            return L("One clear tip after every workout, plus your history.")
         case .stats:
-            return L("Your 14-day trend and a calendar of every morning you showed up.")
+            return L("Your 14-day trend and full calendar.")
         case .wakeCheck:
-            return L("Wakeout asks “Still up?” a few minutes later. No answer, and the alarm rings again.")
+            return L("Asks “Still up?” a few minutes later. No answer, it rings again.")
         case .bedtime:
             return L("A calm alarm at night: a few easy reps, then lights out.")
         }
@@ -300,15 +300,15 @@ struct PaywallView: View {
     private var featureList: some View {
         VStack(alignment: .leading, spacing: 14) {
             FeatureRow(emoji: "🤸", title: L("Never the same morning twice"),
-                       subtitle: L("All 8 camera-counted exercises, plus Surprise me."))
+                       subtitle: L("All 8 exercises, plus Surprise me."))
             FeatureRow(emoji: "🎵", title: L("Wake up to anything"),
-                       subtitle: L("100+ sounds for every season, or your own songs."))
+                       subtitle: L("100+ sounds, or your own songs."))
             FeatureRow(orb: true, title: L("Get better every day"),
                        subtitle: L("Your coach reviews every session, with history."))
             FeatureRow(emoji: "👀", title: L("Actually stay up"),
-                       subtitle: L("Wake-up check, more alarms, bedtime wind-down, full stats."))
+                       subtitle: L("Wake-up check, more alarms, full stats."))
             if context != .locked {
-                Text(L("Basic stays free: one alarm, push-ups and squats, the classic sounds."))
+                Text(L("Basic stays free: one alarm, push-ups, squats."))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

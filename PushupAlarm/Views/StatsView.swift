@@ -49,7 +49,7 @@ struct StatsView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .background(SeasonalBackdrop(subtle: true))
+            .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)
             // Rendered AFTER the first frame is up: `ImageRenderer` is
             // synchronous main-actor work (a 1200×1200 card at 2×).
@@ -74,7 +74,7 @@ struct StatsView: View {
             Text("📊").font(.system(size: 50))
             Text(L("No workouts yet"))
                 .font(.title3.weight(.heavy))
-            Text(L("Beat an alarm or try an exercise and your streak starts here."))
+            Text(L("Beat an alarm to start your streak."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
