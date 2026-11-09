@@ -43,7 +43,7 @@ enum Intelligence {
 
     /// User-facing reason shown when the AI Coach can't run.
     static var unavailableReason: String {
-        L("The AI Coach runs entirely on your device and needs iOS 26 on an Apple Intelligence-capable iPhone, with Apple Intelligence turned on in Settings.")
+        L("Chat runs entirely on your device and needs an Apple Intelligence-capable iPhone, with Apple Intelligence turned on in Settings.")
     }
 
     /// Generate up to `count` short, uplifting affirmations in the given
@@ -55,8 +55,8 @@ enum Intelligence {
         if #available(iOS 26.0, *), isAvailable {
             // Ask for the target language directly in the instructions.
             let instructions = """
-            You write short, punchy, uplifting affirmations for a pushup-alarm app. \
-            Each affirmation motivates someone to get out of bed and do their pushups. \
+            You write short, punchy, uplifting affirmations for an exercise-alarm app. \
+            Each affirmation motivates someone to get out of bed and do their morning exercise. \
             Rules: one sentence, under 12 words, positive and encouraging, second person \
             ("you"), varied, no numbering, no quotes, no emoji. \
             Write every affirmation in \(language.promptName).

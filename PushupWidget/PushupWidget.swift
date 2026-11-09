@@ -70,40 +70,40 @@ private func PushupWidget_WL(_ key: String, _ language: String) -> String {
 }
 
 private let widgetTable: [String: [String: String]] = [
-    "es": ["Your next alarm and current streak.": "Tu próxima alarma y tu racha actual.", "d": "d", "Pushups": "Flexiones", "No pushup alarm": "Sin alarma de flexiones",
+    "es": ["Your next alarm and current streak.": "Tu próxima alarma y tu racha actual.", "d": "d", "Wakeout": "Wakeout",
            "No alarm set": "Sin alarma", "Next alarm": "Próxima alarma",
            "total": "total", "day streak": "días de racha",
-           "pushups all-time": "flexiones en total",
+           "reps all-time": "repeticiones en total",
            "Today": "Hoy", "Tomorrow": "Mañana", "Tmrw": "Mañana"],
-    "fr": ["Your next alarm and current streak.": "Votre prochaine alarme et votre série en cours.", "d": "j", "Pushups": "Pompes", "No pushup alarm": "Pas d'alarme pompes",
+    "fr": ["Your next alarm and current streak.": "Votre prochaine alarme et votre série en cours.", "d": "j", "Wakeout": "Wakeout",
            "No alarm set": "Aucune alarme", "Next alarm": "Prochaine alarme",
            "total": "total", "day streak": "jours de série",
-           "pushups all-time": "pompes au total",
+           "reps all-time": "répétitions au total",
            "Today": "Auj.", "Tomorrow": "Demain", "Tmrw": "Demain"],
-    "de": ["Your next alarm and current streak.": "Dein nächster Wecker und deine aktuelle Serie.", "d": "T", "Pushups": "Liegestütze", "No pushup alarm": "Kein Liegestütz-Wecker",
+    "de": ["Your next alarm and current streak.": "Dein nächster Wecker und deine aktuelle Serie.", "d": "T", "Wakeout": "Wakeout",
            "No alarm set": "Kein Wecker", "Next alarm": "Nächster Wecker",
            "total": "gesamt", "day streak": "Tage-Serie",
-           "pushups all-time": "Liegestütze insgesamt",
+           "reps all-time": "Wiederholungen insgesamt",
            "Today": "Heute", "Tomorrow": "Morgen", "Tmrw": "Morgen"],
-    "pt": ["Your next alarm and current streak.": "Seu próximo alarme e sua sequência atual.", "d": "d", "Pushups": "Flexões", "No pushup alarm": "Sem alarme de flexões",
+    "pt": ["Your next alarm and current streak.": "Seu próximo alarme e sua sequência atual.", "d": "d", "Wakeout": "Wakeout",
            "No alarm set": "Sem alarme", "Next alarm": "Próximo alarme",
            "total": "total", "day streak": "dias seguidos",
-           "pushups all-time": "flexões no total",
+           "reps all-time": "repetições no total",
            "Today": "Hoje", "Tomorrow": "Amanhã", "Tmrw": "Amanhã"],
-    "zh": ["Your next alarm and current streak.": "下一个闹钟和当前连续天数。", "d": "天", "Pushups": "俯卧撑", "No pushup alarm": "没有俯卧撑闹钟",
+    "zh": ["Your next alarm and current streak.": "下一个闹钟和当前连续天数。", "d": "天", "Wakeout": "Wakeout",
            "No alarm set": "未设闹钟", "Next alarm": "下一个闹钟",
            "total": "总计", "day streak": "天连续",
-           "pushups all-time": "个俯卧撑(累计)",
+           "reps all-time": "次(累计)",
            "Today": "今天", "Tomorrow": "明天", "Tmrw": "明天"],
-    "ja": ["Your next alarm and current streak.": "次のアラームと現在の連続記録。", "d": "日", "Pushups": "腕立て", "No pushup alarm": "腕立てアラームなし",
+    "ja": ["Your next alarm and current streak.": "次のアラームと現在の連続記録。", "d": "日", "Wakeout": "Wakeout",
            "No alarm set": "アラームなし", "Next alarm": "次のアラーム",
            "total": "合計", "day streak": "日連続",
-           "pushups all-time": "回(累計)",
+           "reps all-time": "回(累計)",
            "Today": "今日", "Tomorrow": "明日", "Tmrw": "明日"],
-    "hi": ["Your next alarm and current streak.": "आपका अगला अलार्म और वर्तमान स्ट्रीक।", "d": "दिन", "Pushups": "पुशअप", "No pushup alarm": "कोई पुशअप अलार्म नहीं",
+    "hi": ["Your next alarm and current streak.": "आपका अगला अलार्म और वर्तमान स्ट्रीक।", "d": "दिन", "Wakeout": "Wakeout",
            "No alarm set": "कोई अलार्म नहीं", "Next alarm": "अगला अलार्म",
            "total": "कुल", "day streak": "दिन की स्ट्रीक",
-           "pushups all-time": "पुशअप (कुल)",
+           "reps all-time": "रेप (कुल)",
            "Today": "आज", "Tomorrow": "कल", "Tmrw": "कल"],
 ]
 
@@ -281,12 +281,12 @@ struct PushupWidgetEntryView: View {
         Group {
             if let next = entry.nextAlarm {
                 Label {
-                    Text("\(WL("Pushups")) \(shortDay(next)) \(next, format: .dateTime.hour().minute().locale(entry.locale))")
+                    Text("\(WL("Wakeout")) \(shortDay(next)) \(next, format: .dateTime.hour().minute().locale(entry.locale))")
                 } icon: {
                     Image(systemName: "alarm.fill")
                 }
             } else {
-                Label(WL("No pushup alarm"), systemImage: "alarm")
+                Label(WL("No alarm set"), systemImage: "alarm")
             }
         }
         .containerBackground(for: .widget) { Color.clear }
@@ -316,7 +316,7 @@ struct PushupWidgetEntryView: View {
 
     private var rectangular: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Label(WL("Pushups"), systemImage: "alarm.fill")
+            Label(WL("Wakeout"), systemImage: "alarm.fill")
                 .font(.caption2.weight(.semibold))
                 .widgetAccentable()
             if let next = entry.nextAlarm {
@@ -368,7 +368,7 @@ struct PushupWidgetEntryView: View {
                         .font(.headline.weight(.semibold))
                         .minimumScaleFactor(0.7)
                 }
-                Text("\(number(entry.total)) \(WL("pushups all-time"))")
+                Text("\(number(entry.total)) \(WL("reps all-time"))")
                     .font(.subheadline)
                     .opacity(0.85)
                     .minimumScaleFactor(0.7)
@@ -417,7 +417,7 @@ struct PushupWidgetEntryView: View {
             }
             .foregroundStyle(.white)
 
-            Text("\(number(entry.total)) \(WL("pushups all-time"))")
+            Text("\(number(entry.total)) \(WL("reps all-time"))")
                 .font(.caption2)
                 .foregroundStyle(.white.opacity(0.85))
                 .minimumScaleFactor(0.7)

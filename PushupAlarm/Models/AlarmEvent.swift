@@ -16,6 +16,11 @@ struct AlarmEvent: Identifiable, Codable, Equatable {
     /// How many pushups were actually done (the alarm's required count on
     /// completion; 0 while open / if never completed).
     var repsDone: Int = 0
+    /// Which exercise this was. Nil on records from before other exercises
+    /// existed — those were all pushups. For a hold, `repsDone` is seconds.
+    var exercise: Exercise? = nil
+
+    var resolvedExercise: Exercise { exercise ?? .pushup }
 
     var isCompleted: Bool { completedAt != nil }
 

@@ -1,33 +1,26 @@
 import SwiftUI
 import UIKit
 
-/// Root screen: the list of alarms.
+/// The root of the app: five tabs, plus everything that presents over them.
 ///
-/// Milestone 6 gated the app behind Pro. Milestone 7 shows first-launch
-/// onboarding (with in-context permissions).
+///   ⏰ Alarms · 🤸 Exercises · ✨ Coach · 📊 Stats · ⚙️ Settings
 ///
-/// Free tier: the first `StoreManager.freeAlarmLimit` alarms that ring are
-/// free, with the full Pro feature set (every sound, form feedback, Stats;
-/// one wake-up alarm at a time — see `StoreManager`). Once they're used up,
-/// or a Pro subscription has lapsed
-/// (`StoreManager.isLocked`), the list stays visible and browsable, but every
-/// action on this screen — add, edit or toggle an alarm, free workout, AI
-/// Coach, Settings, the bedtime strip — opens the paywall instead
-/// (`gated`). No alarm rings until the user subscribes.
+/// Every full-screen presentation lives HERE, in one place, because the
+/// ringing alarm must always be able to take over: onboarding, the alarm's
+/// challenge, a practice session and the paywall are all owned by this view
+/// and asked for through `AppRouter`.
+///
+/// Free vs Pro (see `StoreManager`): the free alarm always rings. Things
+/// that are Pro carry a small crown and open the paywall when tapped —
+/// nothing else in the app asks for money, apart from the single offer at
+/// the end of onboarding and a rare one after a beaten alarm.
 struct ContentView: View {
     @EnvironmentObject private var store: AlarmStore
     @EnvironmentObject private var stats: StatsStore
     @EnvironmentObject private var storeManager: StoreManager
     @EnvironmentObject private var engine: AlarmEngine
-    @EnvironmentObject private var l10n: L10n
-    @EnvironmentObject private var config: RemoteConfig
 
-    /// "system" until the user first taps the theme toggle; then "light"/"dark".
-    @AppStorage(AppSettings.appTheme) private var appTheme = "system"
-    /// The scheme the app is ACTUALLY showing right now — resolves "system"
-    /// to whatever iOS is in. The Appearance menu item always offers the
-    /// opposite of this, so the first tap on a dark system shows "Light".
-    @Environment(\.colorScheme) private var colorScheme
+    @StateObject private var router = AppRouter()
 
     /// Persisted: has the user completed onboarding?
     @AppStorage(AppSettings.onboarded) private var onboarded = false
@@ -37,76 +30,73 @@ struct ContentView: View {
     /// Standing permission status (alarms + camera). Never blocks the app:
     /// anything missing surfaces as an informational banner with the reason
     /// and, only on an explicit tap, a route to the system prompt or
-    /// Settings. Notifications are optional and aren't tracked here.
+    /// Settings.
     @StateObject private var permissions = PermissionsChecker()
 
-    /// Static snapshot of the energy orb for the compact "•••" menu row.
-    @State private var orbIcon: UIImage?
+    /// True from the moment the practice cover is requested until its
+    /// dismissal has fully COMPLETED. While it's up, an alarm that starts
+    /// ringing is held back from the ringing cover — two full-screen covers
+    /// can't present at once — and handed over the instant practice is gone.
+    @State private var practiceCoverUp = false
 
-    @State private var editorTarget: EditorTarget?
-    @State private var showingStats = false
-    /// The paywall sheet, tagged with WHERE it was opened from (copy +
-    /// analytics differ per moment). nil = not showing.
-    @State private var paywall: PaywallContext?
-    @State private var showingSettings = false
-    @State private var showingCoach = false
-    /// Free workout cover (the workout button next to "+").
-    @State private var showingWorkout = false
-    /// True from the moment the workout cover is requested until its
-    /// dismissal has fully COMPLETED (`onDismiss`). While it's up, an alarm
-    /// that starts ringing is held back from the ringing cover — two
-    /// full-screen covers can't present at once — and handed over the
-    /// instant the workout cover is gone.
-    @State private var workoutCoverUp = false
-
-    /// Free alarms used up and not Pro: every action opens the paywall.
-    /// Runs `action` otherwise.
-    private func gated(_ action: () -> Void) {
-        if storeManager.isLocked {
-            paywall = .locked
-        } else {
-            action()
-        }
-    }
+    private var season: Season { Season.current }
 
     var body: some View {
-        mainScreen
+        TabView(selection: $router.tab) {
+            AlarmsView(permissions: permissions, onboarded: onboarded)
+                .tabItem { Label(L("Alarms"), systemImage: "alarm.fill") }
+                .tag(AppTab.alarms)
+            ExercisesView()
+                .tabItem { Label(L("Exercises"), systemImage: "figure.jumprope") }
+                .tag(AppTab.exercises)
+            CoachView()
+                .tabItem { Label(L("Coach"), systemImage: "sparkles") }
+                .tag(AppTab.coach)
+            StatsView()
+                .tabItem { Label(L("Stats"), systemImage: "chart.bar.fill") }
+                .tag(AppTab.stats)
+            SettingsView()
+                .tabItem { Label(L("Settings"), systemImage: "gearshape.fill") }
+                .tag(AppTab.settings)
+        }
+        .tint(season.accent)
+        .environmentObject(router)
         .onReceive(NotificationCenter.default.publisher(
             for: UIApplication.didBecomeActiveNotification)) { _ in
             // Re-evaluate on every return to the foreground so the banner
             // appears/disappears the moment access changes in Settings.
             Task { await permissions.refresh() }
         }
-        .sheet(item: $editorTarget) { target in
-            SetAlarmView(existing: target.alarm)
-        }
-        .sheet(isPresented: $showingStats) { StatsView() }
-        .sheet(item: $paywall) { PaywallView(context: $0) }
-        .sheet(isPresented: $showingSettings) { SettingsView() }
-        .sheet(isPresented: $showingCoach) { AICoachView() }
+        .sheet(item: $router.paywall) { PaywallView(context: $0) }
         .fullScreenCover(item: Binding(
-            get: { workoutCoverUp ? nil : engine.ringingAlarm },
-            set: { if !workoutCoverUp { engine.ringingAlarm = $0 } }
+            get: { practiceCoverUp ? nil : engine.ringingAlarm },
+            set: { if !practiceCoverUp { engine.ringingAlarm = $0 } }
         )) { alarm in
             RingingView(alarm: alarm)
         }
-        .fullScreenCover(isPresented: $showingWorkout,
-                         onDismiss: { workoutCoverUp = false }) {
-            FreeWorkoutView()
+        .fullScreenCover(item: $router.practice, onDismiss: { practiceCoverUp = false }) { exercise in
+            FreeWorkoutView(exercise: exercise)
         }
-        // A real alarm always wins: close the free workout so the ringing
-        // challenge can take over (see `workoutCoverUp`).
+        .onChange(of: router.practice) { _, exercise in
+            if exercise != nil {
+                // A real alarm always wins: never start practice over a ring.
+                if engine.ringingAlarm != nil { router.practice = nil } else { practiceCoverUp = true }
+            }
+        }
         .onChange(of: engine.ringingAlarm?.id) { _, id in
-            if id != nil, showingWorkout { showingWorkout = false }
-            // The free alarm's celebration just closed: this is the moment
-            // the product has proven itself, so make the offer NOW rather
-            // than when they next tap a locked button. Small delay — the
-            // full-screen cover must finish dismissing before a sheet can
-            // present.
+            // A real alarm always wins: close practice so the ringing
+            // challenge can take over (see `practiceCoverUp`).
+            if id != nil, router.practice != nil { router.practice = nil }
+            // A celebration just closed and this is one of the rare moments
+            // the app makes an offer nobody asked for (see `StoreManager` ▸
+            // Proactive offers). Small delay — the full-screen cover must
+            // finish dismissing before a sheet can present.
             if id == nil, engine.postAlarmUpsellDue {
                 engine.postAlarmUpsellDue = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                    if paywall == nil, !storeManager.isPro { paywall = .postAlarm }
+                    guard router.paywall == nil, !storeManager.isPro else { return }
+                    storeManager.noteProactiveOfferShown()
+                    router.paywall = storeManager.isLocked ? .locked : .postAlarm
                 }
             }
         }
@@ -118,14 +108,13 @@ struct ContentView: View {
                     await engine.refreshPermission()
                     await permissions.refresh()
                 }
-                // The onboarding paywall: free alarms explained, Pro
-                // offered, always closable. Once per install. Normally
-                // already shown INSIDE onboarding (before the permission
-                // prompts); this is the remote-config fallback placement.
+                // The onboarding offer, once per install. Normally already
+                // shown INSIDE onboarding as its closing screen; this is the
+                // remote-config fallback placement.
                 if !onboardingPaywallShown, !storeManager.isPro {
                     onboardingPaywallShown = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                        if paywall == nil { paywall = .onboarding }
+                        if router.paywall == nil { router.paywall = .onboarding }
                     }
                 }
             }
@@ -133,425 +122,572 @@ struct ContentView: View {
         .task {
             await engine.configure(store: store, stats: stats)
             await permissions.refresh()
-            renderOrbIcon()
+            #if DEBUG
+            DebugHooks.apply(router: router, store: store, stats: stats, engine: engine)
+            #endif
         }
+        #if DEBUG
+        .modifier(DebugScreenHost())
+        #endif
     }
+}
 
-    private var mainScreen: some View {
+// MARK: - Alarms tab
+
+/// The home tab: today's greeting, the next ring, your streak, your alarms.
+struct AlarmsView: View {
+    @EnvironmentObject private var store: AlarmStore
+    @EnvironmentObject private var stats: StatsStore
+    @EnvironmentObject private var storeManager: StoreManager
+    @EnvironmentObject private var engine: AlarmEngine
+    @EnvironmentObject private var router: AppRouter
+
+    @ObservedObject var permissions: PermissionsChecker
+    let onboarded: Bool
+
+    @State private var editorTarget: EditorTarget?
+    @State private var showingQuickAlarm = false
+
+    /// The season in effect (re-read on every render so a preview pin in
+    /// Settings takes effect at once).
+    private var season: Season { Season.current }
+
+    /// Alarms that count toward the free tier's single slot (quick alarms
+    /// are throwaway and don't).
+    private var slotAlarms: Int { store.wakeAlarms.filter { !$0.isQuick }.count }
+
+    var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                // Pinned page title. The system LARGE navigation title is
-                // tied to the List's scroll position, so rubber-banding the
-                // alarm list made "Alarms" expand and overlap the header and
-                // permission banners. Drawing our own title (and keeping the
-                // navigation bar inline + untitled) pins the title, header,
-                // and banners in place — scrolling moves ONLY the alarm rows.
-                Text(L("Alarms"))
-                    .font(.largeTitle.weight(.bold))
-                    .tracking(-0.5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
-                motivationHeader
-                if onboarded {
-                    PermissionsBanner(permissions: permissions)
-                }
-                freeTierBanner
-                if store.wakeAlarms.isEmpty {
-                    Spacer()
-                    emptyState
-                    Spacer()
-                } else {
-                    List {
-                        ForEach(store.wakeAlarms) { alarm in
-                            Button {
-                                gated { editorTarget = .edit(alarm) }
-                            } label: {
-                                AlarmRow(alarm: alarm, onToggle: {
-                                    gated { store.toggle(alarm) }
-                                })
-                            }
-                            .buttonStyle(.plain)
-                            .listRowBackground(Color.clear)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    store.delete(alarm)
+            ZStack(alignment: .bottomTrailing) {
+                VStack(spacing: 0) {
+                    // Pinned header: the greeting, the glance tiles and any
+                    // banner stay put; only the alarm cards scroll.
+                    greetingHeader
+                    lockedNotice
+                    WakeCheckCard()
+                    glanceTiles
+                    if onboarded {
+                        PermissionsBanner(permissions: permissions)
+                    }
+                    if store.wakeAlarms.isEmpty {
+                        Spacer()
+                        emptyState
+                        Spacer()
+                    } else {
+                        List {
+                            ForEach(store.wakeAlarms) { alarm in
+                                Button {
+                                    editorTarget = .edit(alarm)
                                 } label: {
-                                    Label(L("Delete"), systemImage: "trash")
+                                    AlarmCard(alarm: alarm, season: season,
+                                              fallsBack: storeManager.effective(alarm).exercise != alarm.exercise,
+                                              onToggle: { store.toggle(alarm) })
+                                }
+                                .buttonStyle(.plain)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        store.delete(alarm)
+                                    } label: {
+                                        Label(L("Delete"), systemImage: "trash")
+                                    }
                                 }
                             }
+                            if let bedtime = store.bedtimeAlarm, !storeManager.isBedtimeLocked {
+                                Button { router.tab = .settings } label: { bedtimeRow(bedtime) }
+                                    .buttonStyle(.plain)
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            }
+                            // Room to scroll the last card clear of the "+".
+                            Color.clear.frame(height: 76)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                         }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
                 }
-                bedtimeRow(store.bedtimeAlarm)
+
+                addButton
+                    .padding(.trailing, 20)
+                    .padding(.bottom, 16)
             }
-            .background(AppBackdrop())
+            .background(SeasonalBackdrop(season: season))
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 if !storeManager.isPro {
-                    ToolbarItem(placement: .navigationBarLeading) {
+                    // The one standing mention of Pro on this screen: a
+                    // small crown. No banner, no countdown.
+                    ToolbarItem(placement: .navigationBarTrailing) {
                         Button {
-                            paywall = .general
+                            router.paywall = .general
                         } label: {
-                            Label(L("Upgrade"), systemImage: "crown.fill")
-                                .font(.subheadline.weight(.semibold))
+                            ProBadge()
                         }
-                        .tint(.orange)
                         .accessibilityLabel(L("Upgrade to Pro"))
                     }
                 }
-                // ONE toolbar item holding exactly two fixed-size controls:
-                // "+" (add alarm) and, directly to its right, a "•••" menu
-                // with everything else. This is the ONLY trailing layout —
-                // no device/zoom/text-size heuristics — so the bar looks
-                // identical on every iPhone, Display Zoom setting, Dynamic
-                // Type size, Bold Text, and iOS version. Two icon-only
-                // controls always fit, so iOS never gets a chance to
-                // collapse the group into its own overflow menu.
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    trailingControls
+            }
+            .sheet(item: $editorTarget) { target in
+                SetAlarmView(existing: target.alarm, presetExercise: target.preset)
+            }
+            .sheet(isPresented: $showingQuickAlarm) {
+                QuickAlarmSheet()
+                    .presentationDetents([.height(430)])
+            }
+            .onChange(of: router.alarmPreset) { _, exercise in
+                // "Use this for my alarm" from the catalog: edit the user's
+                // alarm if they have one, otherwise start a new one.
+                guard let exercise else { return }
+                router.alarmPreset = nil
+                if let first = store.wakeAlarms.first(where: { !$0.isQuick }) {
+                    editorTarget = .edit(first, preset: exercise)
+                } else {
+                    editorTarget = .new(preset: exercise)
                 }
             }
         }
     }
 
-    // MARK: - Toolbar
+    // MARK: - Header
 
-    /// Workout, "+", then a "•••" menu listing the remaining controls as
-    /// icon + name rows. Both are icon-only with a fixed hit size, so their width does
-    /// not change with Dynamic Type, Bold Text, Button Shapes, or Display
-    /// Zoom — the pair renders the same everywhere.
-    private var trailingControls: some View {
-        HStack(spacing: 12) {
-            // Free workout: straight into the pushup camera, no alarm needed.
-            Button { gated { startWorkout() } } label: {
-                Label(L("Free workout"), systemImage: "figure.strengthtraining.traditional")
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(L("Free workout"))
-
-            Button { addAlarmTapped() } label: {
-                Label(L("Add alarm"), systemImage: "plus")
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel(L("Add alarm"))
-
-            Menu {
-                Button { gated { showingCoach = true } } label: {
-                    // Menu rows can't host live views, so the orb is
-                    // rendered once to a bitmap and used as the row icon.
-                    Label {
-                        Text(L("AI Coach"))
-                    } icon: {
-                        if let orbIcon {
-                            Image(uiImage: orbIcon).renderingMode(.original)
-                        } else {
-                            Image(systemName: "circle.fill")
-                        }
+    /// The page title is a wish for today — "Good morning!", "Happy
+    /// Friday! 🎉", "Merry Christmas! 🎄" — with a small live "Rings in
+    /// 7h 12m" line under it. Re-evaluated every 30 s.
+    private var greetingHeader: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { tl in
+            VStack(alignment: .leading, spacing: 3) {
+                Text(Greeting.text(for: tl.date))
+                    .font(.largeTitle.weight(.heavy))
+                    .tracking(-0.5)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                if let next = nextRing(after: tl.date) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "bell.fill").font(.caption2)
+                        Text(L("Rings in %@", countdown(from: tl.date, to: next)))
                     }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(season.accent)
+                } else {
+                    Text(L("Your AI exercise alarm"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
-                Button { statsTapped() } label: {
-                    Label(L("Stats"), systemImage: "chart.bar.xaxis")
-                }
-                Button { gated { showingSettings = true } } label: {
-                    Label(L("Settings"), systemImage: "gearshape")
-                }
-                Divider()
-                Button { toggleTheme() } label: {
-                    Label(themeLabel, systemImage: themeIcon)
-                }
-                Menu {
-                    languagePicker
-                } label: {
-                    Label(L("Language"), systemImage: "globe")
-                }
-            } label: {
-                Label(L("More"), systemImage: "ellipsis.circle")
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 17, weight: .semibold))
-                    .frame(width: 30, height: 30)
-                    .contentShape(Rectangle())
             }
-            .accessibilityLabel(L("More"))
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .fixedSize()
-        .dynamicTypeSize(.large)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
     }
 
-    private var languagePicker: some View {
-        Picker(L("Language"), selection: $l10n.language) {
-            ForEach(AppLanguage.allCases) { lang in
-                Text(lang.nativeName).tag(lang)
-            }
-        }
+    /// The soonest enabled wake-up alarm.
+    private func nextRing(after date: Date) -> Date? {
+        store.wakeAlarms
+            .filter(\.isEnabled)
+            .compactMap { $0.nextFireDate(after: date) }
+            .min()
     }
 
-    @MainActor private func renderOrbIcon() {
-        guard orbIcon == nil else { return }
-        let renderer = ImageRenderer(content: EnergyOrbView(size: 16).frame(width: 26, height: 26))
-        renderer.scale = UIScreen.main.scale
-        orbIcon = renderer.uiImage
+    /// "23h 47m" / "47m" / "less than a minute".
+    private func countdown(from: Date, to: Date) -> String {
+        let minutes = max(0, Int(to.timeIntervalSince(from) / 60))
+        let h = minutes / 60, m = minutes % 60
+        if h == 0 && m == 0 { return L("less than a minute") }
+        if h == 0 { return L("%dm", m) }
+        return L("%dh %dm", h, m)
     }
 
-    /// The scheme currently on screen. When the user hasn't picked one yet
-    /// (`appTheme == "system"`) that is the system's scheme, read from the
-    /// environment; otherwise their explicit choice.
-    private var effectiveScheme: ColorScheme {
-        switch appTheme {
-        case "dark": return .dark
-        case "light": return .light
-        default: return colorScheme
-        }
-    }
-
-    /// The menu item advertises the appearance you'd SWITCH TO — the opposite
-    /// of what's on screen: a sun while the app is dark, a moon while light.
-    private var themeIcon: String {
-        effectiveScheme == .dark ? "sun.max.fill" : "moon.fill"
-    }
-
-    private var themeLabel: String {
-        effectiveScheme == .dark ? L("Light Mode") : L("Dark Mode")
-    }
-
-    private func toggleTheme() {
-        appTheme = (effectiveScheme == .dark ? "light" : "dark")
-    }
-
-    // MARK: - Actions
-
-    private func addAlarmTapped() {
-        gated {
-            if storeManager.canAddAlarm(currentCount: store.wakeAlarms.count) {
-                editorTarget = .new
-            } else {
-                paywall = .secondAlarm
-            }
-        }
-    }
-
-    private func startWorkout() {
-        guard engine.ringingAlarm == nil else { return }
-        workoutCoverUp = true
-        showingWorkout = true
-    }
-
-    private func statsTapped() {
-        if storeManager.isStatsLocked { paywall = .locked } else { showingStats = true }
-    }
-
-    // MARK: - Free tier banner
-
-    /// Tells free users where they stand BEFORE the lock, so the paywall is
-    /// never a surprise: "Your first 2 alarms are free" → "1 free alarm
-    /// left" → "Free alarms used — no alarm will ring" once they're spent
-    /// (or Pro lapsed). Tapping opens the paywall. Hidden for Pro.
+    /// LEGACY hard-lock model only (`RemoteConfig.hardLockAfterFreeAlarms`):
+    /// alarms are off until the user subscribes, and the screen must say so
+    /// plainly. Never shown in the default freemium model.
     @ViewBuilder
-    private var freeTierBanner: some View {
-        if !storeManager.isPro {
-            let locked = storeManager.isLocked
-            Button { paywall = locked ? .locked : .general } label: {
+    private var lockedNotice: some View {
+        if storeManager.isLocked {
+            Button { router.paywall = .locked } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: locked ? "lock.fill" : "gift.fill")
-                        .foregroundStyle(locked ? Color.orange : Theme.accent)
+                    Image(systemName: "lock.fill").foregroundStyle(.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(freeTierTitle)
+                        Text(storeManager.hasEverBeenPro ? L("Pro plan ended") : L("Free alarms used"))
                             .font(.subheadline.weight(.semibold))
-                        Text(freeTierSubtitle)
+                        Text(L("Alarms off until you pick a plan."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text(L("Upgrade"))
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Theme.gradient, in: Capsule())
-                        .foregroundStyle(.white)
+                    Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .glassCard(cornerRadius: 14)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(locked ? Color.orange.opacity(0.6) : Color.clear, lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 14))
+                .bubbleCard(cornerRadius: 18, padding: 12)
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.6), lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 18))
             }
             .buttonStyle(.plain)
             .padding(.horizontal)
             .padding(.bottom, 8)
-            .accessibilityLabel(freeTierTitle + ". " + freeTierSubtitle)
         }
     }
 
-    private var freeTierTitle: String {
-        if storeManager.isLocked {
-            return storeManager.hasEverBeenPro ? L("Your Pro plan has ended")
-                                               : L("Free alarms used")
+    /// The bedtime wind-down lives in Settings; when it is on, this quiet
+    /// row under the alarms shows it and jumps there.
+    private func bedtimeRow(_ alarm: Alarm) -> some View {
+        HStack(spacing: 8) {
+            Text("🌙")
+            Text(L("Bedtime wind-down · %@ · %@", alarm.displayTime, alarm.challengeText))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
         }
-        let n = storeManager.freeAlarmsRemaining
-        if n == StoreManager.freeAlarmLimit { return L("Your first %d alarms are free", n) }
-        return n == 1 ? L("1 free alarm left") : L("%d free alarms left", n)
+        .bubbleCard(cornerRadius: 16, padding: 12)
+        .contentShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private var freeTierSubtitle: String {
-        if storeManager.isLocked {
-            return L("No alarm will ring until you pick a plan.")
-        }
-        if config.launchPriceActive, let ends = config.launchPriceEndsAt {
-            return L("Launch price on Pro until %@.", ends.formatted(.dateTime.month(.abbreviated).day()))
-        }
-        return L("Unlock unlimited alarms anytime.")
-    }
+    // MARK: - Glance tiles
 
-    // MARK: - Pieces
-
-    /// Motivation strip on the alarm list: lifetime pushups + days completed.
-    private var motivationHeader: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 12) {
-                motivationTile(value: stats.totalPushups,
-                               label: L("total pushups"),
-                               icon: "figure.strengthtraining.traditional",
-                               tint: .orange)
-                motivationTile(value: stats.dailyPushups().count,
-                               label: L("days completed"),
-                               icon: "calendar.badge.checkmark",
-                               tint: .green)
+    /// Streak, lifetime reps, and the coach's latest word — each a doorway
+    /// to its tab.
+    private var glanceTiles: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button { router.tab = .stats } label: {
+                    glanceTile(emoji: "🔥", value: stats.currentStreak, label: L("day streak"))
+                }
+                .buttonStyle(.plain)
+                Button { router.tab = .stats } label: {
+                    glanceTile(emoji: "💪", value: stats.totalReps, label: L("total reps"))
+                }
+                .buttonStyle(.plain)
             }
-            // Full-width form tile, same height as the two above (M12).
-            FormTile(onUnlock: { paywall = .locked })
+            Button { router.tab = .coach } label: { CoachTile() }
+                .buttonStyle(.plain)
         }
         .padding(.horizontal)
-        .padding(.top, 4)
         .padding(.bottom, 8)
     }
 
-    private func motivationTile(value: Int, label: String,
-                                icon: String, tint: Color) -> some View {
+    private func glanceTile(emoji: String, value: Int, label: String) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 2) {
+            Text(emoji).font(.title2)
+            VStack(alignment: .leading, spacing: 0) {
                 Text("\(value)")
-                    .font(.title2.weight(.bold))
+                    .font(.title2.weight(.heavy))
                     .monospacedDigit()
                     .contentTransition(.numericText())
                 Text(label)
-                    .techLabel()
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .glassCard(cornerRadius: 16)
+        .bubbleCard(cornerRadius: 20, padding: 12)
+        .contentShape(RoundedRectangle(cornerRadius: 20))
     }
 
-    /// The bedtime alarm lives in Settings; this quiet strip just shows it's
-    /// on and opens Settings to change it.
-    /// Always shown: the current bedtime when it's on, an invitation when
-    /// it's off.
-    private func bedtimeRow(_ alarm: Alarm?) -> some View {
-        Button { gated { showingSettings = true } } label: {
-            HStack(spacing: 10) {
-                Image(systemName: alarm == nil ? "moon.stars" : "moon.stars.fill")
-                    .foregroundStyle(Theme.violet)
-                Text(alarm.map { L("Bedtime pushups · %@ · %d reps", $0.displayTime, $0.pushupCount) }
-                     ?? L("Set Bedtime Pushups!"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(alarm == nil ? .primary : .secondary)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+    // MARK: - Add
+
+    /// Big round "+": a new alarm, or a quick one that rings in a few
+    /// minutes (naps, timers, "wake me in 20").
+    private var addButton: some View {
+        Menu {
+            Button { addAlarmTapped() } label: {
+                Label(L("New alarm"), systemImage: "alarm")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .glassCard(cornerRadius: 14)
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            Button { showingQuickAlarm = true } label: {
+                Label(L("Quick alarm"), systemImage: "bolt.fill")
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 64, height: 64)
+                .background(Circle().fill(season.gradient))
+                .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 1))
+                .shadow(color: season.accent.opacity(0.5), radius: 16, y: 8)
+        } primaryAction: {
+            addAlarmTapped()
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal)
-        .padding(.bottom, 8)
+        .accessibilityLabel(L("Add alarm"))
+    }
+
+    private func addAlarmTapped() {
+        if storeManager.canAddAlarm(currentCount: slotAlarms) {
+            editorTarget = .new(preset: nil)
+        } else {
+            router.paywall = .secondAlarm
+        }
     }
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "alarm")
-                .font(.system(size: 46, weight: .light))
-                .foregroundStyle(Theme.gradient)
-                .padding(26)
-                .glassCard(cornerRadius: 28)
+        VStack(spacing: 12) {
+            ExerciseBadge(exercise: .jumpingJack, size: 92)
             Text(L("No alarms yet"))
-                .font(.headline)
-                .padding(.top, 6)
-            Text(L("Tap + to add one."))
+                .font(.title3.weight(.heavy))
+                .padding(.top, 4)
+            Text(L("Set one, and tomorrow you move before you snooze."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button { addAlarmTapped() } label: {
+                Text(L("Set my first alarm"))
+            }
+            .buttonStyle(BubbleButtonStyle(season: season, compact: true))
+            .padding(.top, 4)
         }
+        .padding(.horizontal, 26)
+        .padding(.vertical, 24)
+        .bubbleCard(cornerRadius: 28)
+        .padding(.horizontal, 36)
     }
-
 }
 
 private enum EditorTarget: Identifiable {
-    case new
-    case edit(Alarm)
+    case new(preset: Exercise?)
+    case edit(Alarm, preset: Exercise? = nil)
 
     var id: String {
         switch self {
         case .new: return "new"
-        case .edit(let alarm): return alarm.id.uuidString
+        case .edit(let alarm, _): return alarm.id.uuidString
         }
     }
 
     var alarm: Alarm? {
-        if case .edit(let alarm) = self { return alarm }
+        if case .edit(let alarm, _) = self { return alarm }
         return nil
+    }
+
+    var preset: Exercise? {
+        switch self {
+        case .new(let preset): return preset
+        case .edit(_, let preset): return preset
+        }
     }
 }
 
-private struct AlarmRow: View {
+// MARK: - Alarm card
+
+/// One alarm as a bubbly card: the week as little day dots, the time big,
+/// the exercise and its colour, and a chunky toggle.
+private struct AlarmCard: View {
     let alarm: Alarm
-    /// The switch was flipped. The list decides what that means (toggle
-    /// the alarm, or open the paywall once the free alarms are gone).
+    let season: Season
+    /// The alarm asks for a Pro exercise the user no longer has; it will
+    /// ring with push-ups instead.
+    let fallsBack: Bool
     let onToggle: () -> Void
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(alarm.displayTime)
-                    .font(.system(size: 40, weight: .bold))
-                    .monospacedDigit()
-                    .tracking(-0.5)
-                    .foregroundStyle(alarm.isEnabled ? .primary : .tertiary)
-                Text("\(alarm.repeatSummary) · \(alarm.pushupCount) \(alarm.exercise.noun) · \(alarm.difficulty.title)")
-                    .font(.caption.weight(.medium))
-                    .tracking(0.3)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                dayDots
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { alarm.isEnabled },
+                    set: { _ in onToggle() }
+                ))
+                .labelsHidden()
+                .tint(season.accent)
+                .scaleEffect(1.15)
+                .padding(.trailing, 4)
+            }
+            Text(alarm.displayTime)
+                .font(.system(size: 46, weight: .heavy))
+                .monospacedDigit()
+                .tracking(-1)
+                .foregroundStyle(alarm.isEnabled ? .primary : .tertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            if !alarm.label.isEmpty {
+                Text(alarm.label)
+                    .font(.subheadline.weight(.bold))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if alarm.surprise {
+                    Text("🎲").font(.title3)
+                } else {
+                    ExerciseBadge(exercise: alarm.exercise, size: 30, animated: false)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(alarm.challengeText) · \(alarm.difficulty.title)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if fallsBack {
+                        Text(L("Rings with push-ups on Basic"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Spacer()
+                if alarm.wakeCheckMinutes > 0 { Text("👀").font(.caption) }
+                if alarm.gentleWakeSeconds > 0 { Text("🌅").font(.caption) }
+                Text("\(AlarmSound.resolve(alarm.sound).category.emoji)")
+                    .font(.caption)
+            }
+        }
+        .bubbleCard(cornerRadius: 24, padding: 18)
+        .opacity(alarm.isEnabled ? 1 : 0.7)
+        .contentShape(RoundedRectangle(cornerRadius: 24))
+    }
+
+    /// S M T W T F S, with the alarm's days lit in the season's accent.
+    /// A one-off alarm shows "Once" (or "Quick") instead.
+    @ViewBuilder
+    private var dayDots: some View {
+        if alarm.repeatDays.isEmpty {
+            Text(alarm.isQuick ? "⚡️ " + L("Quick") : L("Once"))
+                .font(.caption.weight(.heavy))
+                .tracking(1)
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+        } else {
+            HStack(spacing: 6) {
+                ForEach(Weekday.allCases) { day in
+                    let on = alarm.repeatDays.contains(day)
+                    Text(day.veryShortLabel)
+                        .font(.caption2.weight(.heavy))
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(on ? AnyShapeStyle(season.gradient) : AnyShapeStyle(Color.secondary.opacity(0.10))))
+                        .foregroundStyle(on ? Color.white : Color.secondary)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Wake-up check
+
+/// Shown on the home tab while a wake-up check is pending: a quiet countdown
+/// until the question, then a big "I'm up!" button with the seconds left.
+struct WakeCheckCard: View {
+    @EnvironmentObject private var engine: AlarmEngine
+
+    var body: some View {
+        if let check = engine.wakeCheck, engine.ringingAlarm == nil {
+            TimelineView(.periodic(from: .now, by: 1)) { tl in
+                let now = tl.date
+                if now < check.dueAt {
+                    HStack(spacing: 10) {
+                        Text("👀").font(.title3)
+                        Text(L("Wake-up check in %@. Stay up!", clock(check.dueAt.timeIntervalSince(now))))
+                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 0)
+                    }
+                    .bubbleCard(cornerRadius: 18, padding: 12)
+                } else if now < check.deadline {
+                    VStack(spacing: 10) {
+                        Text(L("Still up?"))
+                            .font(.title2.weight(.heavy))
+                        Text(L("Your alarm rings again in %@", clock(check.deadline.timeIntervalSince(now))))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Button { engine.confirmAwake() } label: {
+                            Text(L("I’m up!"))
+                        }
+                        .buttonStyle(BubbleButtonStyle())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .bubbleCard(cornerRadius: 24, padding: 16)
+                    .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .strokeBorder(Color.orange, lineWidth: 2))
+                }
+            }
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+        }
+    }
+
+    private func clock(_ seconds: TimeInterval) -> String {
+        Exercise.clockText(max(0, seconds.rounded(.up)))
+    }
+}
+
+// MARK: - Quick alarm
+
+/// "Wake me in 20 minutes." A one-off alarm a few minutes out, with the
+/// usual challenge. It removes itself once it has rung.
+struct QuickAlarmSheet: View {
+    @EnvironmentObject private var store: AlarmStore
+    @EnvironmentObject private var storeManager: StoreManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var minutes = 20
+    private let choices = [1, 5, 10, 15, 20, 30, 45, 60, 90]
+    private let season = Season.current
+
+    /// The alarm's exercise: whatever the user's main alarm uses (if they
+    /// may use it), otherwise push-ups — at the gentlest tier, it's a nap.
+    private var exercise: Exercise {
+        let wanted = store.wakeAlarms.first { !$0.isQuick && !$0.surprise }?.exercise ?? .pushup
+        return storeManager.isExerciseLocked(wanted) ? .pushup : wanted
+    }
+
+    private var fireDate: Date {
+        // Alarms ring on the minute: round up so "in 5 minutes" is never 4.
+        let raw = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        let cal = Calendar.current
+        let floor = cal.date(from: cal.dateComponents([.year, .month, .day, .hour, .minute], from: raw)) ?? raw
+        return floor < raw ? floor.addingTimeInterval(60) : floor
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("⚡️ " + L("Quick alarm"))
+                .font(.title2.weight(.heavy))
+                .padding(.top, 22)
+            Text(L("Rings at %@", fireDate.formatted(.dateTime.hour().minute().locale(AppLanguage.current.locale))))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(season.accent)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(choices, id: \.self) { m in
+                    Button {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { minutes = m }
+                    } label: {
+                        ChoicePill(title: m < 60 ? L("%d min", m) : Exercise.durationText(m * 60),
+                                   selected: m == minutes, season: season)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            HStack(spacing: 8) {
+                ExerciseBadge(exercise: exercise, size: 30, animated: false)
+                Text(exercise.amountText(exercise.defaultAmount(for: .beginner)))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            Spacer()
-            Toggle("", isOn: Binding(
-                get: { alarm.isEnabled },
-                set: { _ in onToggle() }
-            ))
-            .labelsHidden()
-            .tint(Theme.accent)
-            .scaleEffect(1.35)
-            .padding(.leading, 10)
+            Button { create() } label: {
+                Text(L("Start"))
+            }
+            .buttonStyle(BubbleButtonStyle(season: season))
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 12)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 20)
+        .background(SeasonalBackdrop(season: season, subtle: true))
+    }
+
+    private func create() {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: fireDate)
+        var alarm = Alarm(hour: c.hour ?? 0, minute: c.minute ?? 0,
+                          difficulty: .beginner, exercise: exercise)
+        alarm.isQuick = true
+        alarm.label = "⚡️ " + L("Quick alarm")
+        store.add(alarm)
+        dismiss()
     }
 }
 
@@ -562,4 +698,5 @@ private struct AlarmRow: View {
         .environmentObject(StoreManager.shared)
         .environmentObject(AlarmEngine.shared)
         .environmentObject(L10n.shared)
+        .environmentObject(RemoteConfig.shared)
 }

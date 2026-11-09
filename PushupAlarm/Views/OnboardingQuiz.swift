@@ -222,7 +222,7 @@ struct QuizPlanPage: View {
 
     private let steps = [
         L("Reading your answers…"),
-        L("Picking a pushup count…"),
+        L("Picking your first exercise…"),
         L("Tuning the alarm…"),
         L("Building your plan…"),
     ]
@@ -265,8 +265,8 @@ struct QuizPlanPage: View {
             VStack(spacing: 12) {
                 PlanRow(icon: "alarm.fill", title: L("Wake-up"),
                         value: wake.formatted(date: .omitted, time: .shortened))
-                PlanRow(icon: "figure.strengthtraining.traditional", title: L("Pushups to turn it off"),
-                        value: "\(goal?.suggestedReps ?? 10)")
+                PlanRow(icon: "figure.strengthtraining.traditional", title: L("To turn it off"),
+                        value: Exercise.pushup.amountText(goal?.suggestedReps ?? 10))
                 PlanRow(icon: "hand.raised.fill", title: L("Snooze"),
                         value: snoozeValue)
             }

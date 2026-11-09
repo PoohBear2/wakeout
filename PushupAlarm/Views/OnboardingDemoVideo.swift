@@ -21,10 +21,12 @@ struct OnboardingDemoPage: View {
     var body: some View {
         VStack(spacing: 22) {
             Spacer()
-            Text(L("How it works"))
+            Text(L("Your alarm stops when you move"))
                 .font(.largeTitle.weight(.bold))
                 .tracking(-0.5)
                 .multilineTextAlignment(.center)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 12)
 
             LoopingVideoView(active: active, onTick: handle)
                 .aspectRatio(1024.0 / 498.0, contentMode: .fit)
@@ -34,16 +36,19 @@ struct OnboardingDemoPage: View {
                 .shadow(color: Theme.indigo.opacity(0.20), radius: 18, y: 8)
                 .padding(.horizontal, 4)
 
+            // A FIXED-height slot for the step caption: the text swaps, the
+            // layout never moves (a one-line vs two-line caption used to
+            // shove the video and title up and down on every step).
             Text(caption.isEmpty ? " " : caption)
                 .font(.body.weight(.semibold))
                 .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
                 .padding(.horizontal, 32)
+                .frame(maxWidth: .infinity)
+                .frame(height: 56)
+                .contentTransition(.opacity)
                 .animation(.easeInOut(duration: 0.2), value: caption)
-            Text(L("Real footage. The camera counts; the alarm keeps ringing until you’re done."))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
             Spacer()
             Spacer()
         }

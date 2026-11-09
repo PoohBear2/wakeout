@@ -1,5 +1,13 @@
 import SwiftUI
 
+/// The body position the dotted pushup silhouette is asking for.
+enum SilhouettePose: Equatable {
+    /// Plank with arms extended — the start (and end) of every rep.
+    case top
+    /// Chest lowered, elbows bent — the bottom of the rep.
+    case bottom
+}
+
 /// The dotted silhouette overlay for Detection v4.
 ///
 /// Shows a dashed, front-facing outline of the position the user must reach

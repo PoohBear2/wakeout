@@ -1,26 +1,31 @@
 import SwiftUI
 import StoreKit
 
-/// Summary shown the instant the pushups are done (Milestone 7). Turns the worst
-/// moment of the morning into a small win — streak, reps, total — with a share
-/// button and a Done button that finally closes the alarm.
+/// Summary shown the instant the challenge is done (Milestone 7). Turns the
+/// worst moment of the morning into a small win — streak, reps, total, and
+/// the coach's one tip — with a share button and a Done button that finally
+/// closes the alarm.
 struct CelebrationInfo: Identifiable, Equatable {
     let id = UUID()
+    /// Reps done, or seconds held. (Named for the pushup-only days.)
     let pushups: Int
     let streak: Int
+    /// All-time reps.
     let totalPushups: Int
     var exercise: Exercise = .pushup
     var completedAt: Date = Date()
-    /// Bedtime pushups: quieter copy ("Sleep well"), no morning framing.
+    /// Bedtime wind-down: quieter copy ("Sleep well"), no morning framing.
     var isBedtime: Bool = false
-    /// Free tier only (nil for Pro and free workouts): how many free alarms
-    /// are left after this one, shown so the user always knows where the
-    /// paywall is. 0 = that was the last one; the paywall follows.
-    var freeAlarmsRemaining: Int? = nil
-    /// Ask for an App Store rating on this screen (the engine sets it on the
-    /// second completed wake-up onward, once per app version — see
+    /// The coach's report for this session, when one was produced.
+    var report: FormReport? = nil
+    /// A wake-up check follows in this many minutes (0 = none).
+    var wakeCheckMinutes: Int = 0
+    /// Ask for an App Store rating on this screen (the engine sets it from
+    /// the second completed wake-up onward, once per app version — see
     /// `RatingPrompt`). The happiest moment in the app: they just won.
     var askForRating: Bool = false
+
+    static func == (a: CelebrationInfo, b: CelebrationInfo) -> Bool { a.id == b.id }
 }
 
 /// When to ask for a rating. Apple shows the sheet at most three times a
@@ -29,11 +34,8 @@ struct CelebrationInfo: Identifiable, Equatable {
 /// (lower-stakes moments), and once per version.
 enum RatingPrompt {
     private static let askedVersionKey = "ratingPrompt.askedVersion"
-    /// One past the free limit: the last free alarm's celebration is
-    /// followed by the post-alarm paywall, and two asks in a row at the
-    /// best moment in the app cannibalise each other. Ask on the first
-    /// alarm AFTER they've converted instead.
-    @MainActor static var minimumCompletedAlarms: Int { StoreManager.freeAlarmLimit + 1 }
+    /// Never on the very first alarm: no opinion yet.
+    static let minimumCompletedAlarms = 2
 
     @MainActor static func shouldAsk(completedAlarms: Int) -> Bool {
         guard completedAlarms >= minimumCompletedAlarms else { return false }
@@ -55,12 +57,19 @@ struct CelebrationView: View {
 
     @State private var appeared = false
     @Environment(\.requestReview) private var requestReview
+    @EnvironmentObject private var storeManager: StoreManager
+    @EnvironmentObject private var stats: StatsStore
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Theme.indigo, Theme.violet],
+            LinearGradient(colors: [Theme.indigo, info.exercise.tint],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
+            if !info.isBedtime {
+                ConfettiView()
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
 
             VStack(spacing: 18) {
                 // Brand header — the app logo with the app name, top center.
@@ -86,7 +95,7 @@ struct CelebrationView: View {
                     .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
                     .padding(.horizontal, 16)
 
-                Text("\(info.pushups) \(info.exercise.noun)")
+                Text(info.exercise.amountText(info.pushups))
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.85))
 
@@ -102,13 +111,18 @@ struct CelebrationView: View {
                 }
                 .padding(.top, 8)
 
-                if let left = info.freeAlarmsRemaining {
-                    Label(freeAlarmsLine(left), systemImage: left > 0 ? "gift.fill" : "lock.fill")
+                if let report = info.report {
+                    coachCard(report)
+                        .padding(.top, 6)
+                }
+
+                if info.wakeCheckMinutes > 0 {
+                    Label(L("Wake-up check in %d min. Stay up!", info.wakeCheckMinutes),
+                          systemImage: "eye.fill")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .background(.white.opacity(0.18), in: Capsule())
-                        .padding(.top, 4)
                 }
 
                 Spacer()
@@ -151,8 +165,7 @@ struct CelebrationView: View {
     /// `ShareCardItem`), so nothing is prepared up front.
     private var ShareButton: some View {
         ShareLink(item: ShareCardItem(
-                    headline: info.isBedtime ? L("%d bedtime pushups done", info.pushups)
-                                             : L("%d pushups done", info.pushups),
+                    headline: L("%@ done", info.exercise.amountText(info.pushups)),
                     streak: info.streak,
                     totalPushups: info.totalPushups),
                   preview: SharePreview(L("My Wakeout streak"))) {
@@ -171,12 +184,56 @@ struct CelebrationView: View {
             .contentShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func freeAlarmsLine(_ left: Int) -> String {
-        switch left {
-        case 0:  return L("That was your last free alarm")
-        case 1:  return L("1 free alarm left")
-        default: return L("%d free alarms left", left)
+    /// The coach's verdict, right where the win is: the grade, the one tip,
+    /// and what went well. When the review is a Pro one, the card says a
+    /// tip is waiting instead — no paywall here; this is the user's moment.
+    private func coachCard(_ report: FormReport) -> some View {
+        let locked = !report.tip.isPraise
+            && storeManager.isCoachLocked(reportsOnRecord: stats.formReports.count)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                EnergyOrbView(size: 18)
+                    .frame(width: 26, height: 26)
+                Text(L("Coach"))
+                    .font(.caption.weight(.heavy))
+                    .tracking(1.2)
+                    .textCase(.uppercase)
+                    .foregroundStyle(.white.opacity(0.8))
+                Spacer()
+                Text(report.grade)
+                    .font(.subheadline.weight(.heavy))
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(.white.opacity(0.22), in: Capsule())
+            }
+            if locked {
+                Label(L("Your coach spotted one thing to fix. It's waiting in the Coach tab."),
+                      systemImage: "lock.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(report.message)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !report.wins.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(report.wins, id: \.self) { win in
+                        Label(win.label, systemImage: "checkmark")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.white.opacity(0.18), in: Capsule())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                }
+            }
         }
+        .foregroundStyle(.white)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .strokeBorder(.white.opacity(0.25), lineWidth: 1))
     }
 
     private func stat(_ value: String, _ label: String, _ icon: String) -> some View {
@@ -184,6 +241,50 @@ struct CelebrationView: View {
     }
 }
 
+/// A burst of confetti falling once. Pure function of time on a Canvas —
+/// no per-particle state — and silent under Reduce Motion.
+struct ConfettiView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var start = Date()
+    private let colors: [Color] = [.yellow, .pink, .mint, .orange, .cyan, .white]
+
+    var body: some View {
+        if reduceMotion {
+            Color.clear
+        } else {
+            TimelineView(.animation) { tl in
+                Canvas { ctx, size in
+                    let t = tl.date.timeIntervalSince(start)
+                    guard t < 4.5 else { return }
+                    for i in 0..<70 {
+                        // Cheap deterministic "random" per piece.
+                        let a = Double((i * 7919) % 1000) / 1000
+                        let b = Double((i * 104729) % 1000) / 1000
+                        let c = Double((i * 1299709) % 1000) / 1000
+                        let delay = a * 0.6
+                        let life = t - delay
+                        guard life > 0 else { continue }
+                        let x = size.width * (0.05 + 0.9 * b) + sin(life * (2 + c * 3) + a * 6) * 18
+                        let y = -20 + life * (180 + 220 * c) + life * life * 40
+                        guard y < size.height + 20 else { continue }
+                        let fade = max(0, min(1, 4.5 - t))
+                        var piece = ctx
+                        piece.opacity = fade
+                        piece.translateBy(x: x, y: y)
+                        piece.rotate(by: .radians(life * (3 + a * 5)))
+                        let rect = CGRect(x: -4, y: -6, width: 8, height: 12)
+                        piece.fill(Path(roundedRect: rect, cornerRadius: 2),
+                                   with: .color(colors[i % colors.count]))
+                    }
+                }
+            }
+            .onAppear { start = Date() }
+        }
+    }
+}
+
 #Preview {
     CelebrationView(info: CelebrationInfo(pushups: 10, streak: 5, totalPushups: 240), onDone: {})
+        .environmentObject(StoreManager.shared)
+        .environmentObject(StatsStore())
 }

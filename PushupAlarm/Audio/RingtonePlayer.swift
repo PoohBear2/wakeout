@@ -51,7 +51,7 @@ final class RingtonePlayer: NSObject {
 
     /// Release the session only when nothing needs it.
     private func deactivateSessionIfIdle() {
-        guard !isRinging, previewPlayer == nil else { return }
+        guard !isRinging, previewPlayer == nil, !previewSessionOpen else { return }
         do {
             try AVAudioSession.sharedInstance()
                 .setActive(false, options: [.notifyOthersOnDeactivation])
@@ -65,11 +65,24 @@ final class RingtonePlayer: NSObject {
     /// call repeatedly (the sound is locked in for the duration of a ring).
     /// `calm` is the bedtime alarm: the volume floor is lower (45 % instead
     /// of 70 %) so a soft tone stays soft.
-    func startRinging(fileName: String = AlarmSound.default.fileName, calm: Bool = false) {
+    /// When the current ring (first) started — the gentle wake-up ramp is
+    /// measured from here, so a watchdog restart mid-ramp resumes at the
+    /// right loudness instead of dropping back to a whisper.
+    private var ringStartedAt: Date?
+    private var rampSeconds: TimeInterval = 0
+
+    /// `fadeIn` > 0 is Gentle wake-up: the tone starts near-silent and
+    /// ramps to full volume over that many seconds.
+    func startRinging(fileName: String = AlarmSound.default.fileName, calm: Bool = false,
+                      fadeIn: TimeInterval = 0) {
         // Re-assert rather than early-return on `isRinging`: if something (e.g.
         // the camera starting) silenced the player, this restarts it. No-op only
         // when audio is genuinely still playing.
         if let player = ringPlayer, player.isPlaying { return }
+        if !isRinging || ringStartedAt == nil {
+            ringStartedAt = Date()
+            rampSeconds = fadeIn
+        }
         // Bring the media volume up so a phone left at 0 still rings — ONCE
         // per (re)start, not on every watchdog tick: re-pinning the level
         // every 2 s fought the hardware buttons for the whole challenge and
@@ -83,9 +96,18 @@ final class RingtonePlayer: NSObject {
         do {
             let player = try AVAudioPlayer(contentsOf: url)
             player.numberOfLoops = -1          // loop until stopped
-            player.volume = 1.0
             player.prepareToPlay()
-            player.play()
+            // Gentle wake-up: pick up the ramp where it left off.
+            let elapsed = Date().timeIntervalSince(ringStartedAt ?? Date())
+            if rampSeconds > 0, elapsed < rampSeconds {
+                let progress = Float(elapsed / rampSeconds)
+                player.volume = max(0.05, progress)
+                player.play()
+                player.setVolume(1.0, fadeDuration: rampSeconds - elapsed)
+            } else {
+                player.volume = 1.0
+                player.play()
+            }
             ringPlayer = player
             isRinging = true
         } catch {
@@ -96,15 +118,44 @@ final class RingtonePlayer: NSObject {
     /// (the rep dings) is clearly LOUDER than the alarm, then fade back up.
     /// Safe to call repeatedly — overlapping ducks just extend each other.
     /// (System volume stays boosted; only our own player dips.)
+    ///
+    /// Gentle wake-up aware: the dip is relative to wherever the ramp is
+    /// right now, and afterwards the ring returns to the RAMP — not to full
+    /// volume. (It used to restore to 1.0, so the first rep's ding ended a
+    /// five-minute fade-in on the spot.)
     func duck(for duration: TimeInterval) {
         guard isRinging, let player = ringPlayer else { return }
         unduckWorkItem?.cancel()
-        player.setVolume(0.15, fadeDuration: 0.04)
+        player.setVolume(min(0.15, rampLevel() * 0.4), fadeDuration: 0.04)
         let item = DispatchWorkItem { [weak self] in
-            self?.ringPlayer?.setVolume(1.0, fadeDuration: 0.30)
+            self?.resumeRamp()
         }
         unduckWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: item)
+    }
+
+    /// Where the gentle wake-up ramp says the volume should be right now
+    /// (1 when there is no ramp, or once it has finished).
+    private func rampLevel() -> Float {
+        guard rampSeconds > 0, let start = ringStartedAt else { return 1 }
+        let progress = Float(Date().timeIntervalSince(start) / rampSeconds)
+        return min(1, max(0.05, progress))
+    }
+
+    /// Come back up to the ramp's current level, then keep climbing to full
+    /// volume over whatever is left of it.
+    private func resumeRamp() {
+        guard let player = ringPlayer else { return }
+        let level = rampLevel()
+        player.setVolume(level, fadeDuration: 0.30)
+        guard level < 1, let start = ringStartedAt else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, let player = self.ringPlayer else { return }
+            let left = self.rampSeconds - Date().timeIntervalSince(start)
+            player.setVolume(1.0, fadeDuration: max(0.1, left))
+        }
+        unduckWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: item)
     }
 
     /// Stop the loud ringtone (called the moment the pushups are completed).
@@ -114,22 +165,41 @@ final class RingtonePlayer: NSObject {
         ringPlayer?.stop()
         ringPlayer = nil
         isRinging = false
+        ringStartedAt = nil
+        rampSeconds = 0
         SystemVolume.shared.restore()   // put the user's pre-alarm volume back
         deactivateSessionIfIdle()
     }
 
     // MARK: - Preview (sound picker)
 
-    /// Play a sound once, loudly, for the picker. Stops any prior preview.
-    func preview(fileName: String) {
-        stopPreview()
+    /// While the sound picker is open the audio session stays active between
+    /// previews: re-activating it on every tap was the ~200 ms delay before
+    /// each sound started.
+    private var previewSessionOpen = false
+
+    func beginPreviewSession() {
+        previewSessionOpen = true
         activateSession()
+    }
+
+    func endPreviewSession() {
+        previewSessionOpen = false
+        stopPreview()
+    }
+
+    /// Play a sound for the picker (looping, so the seam is audible too).
+    /// Stops any prior preview.
+    func preview(fileName: String) {
+        previewPlayer?.stop()
+        previewPlayer = nil
+        if !previewSessionOpen { activateSession() }
         guard let url = Self.url(forFile: fileName) else {
             return
         }
         do {
             let player = try AVAudioPlayer(contentsOf: url)
-            player.numberOfLoops = 0
+            player.numberOfLoops = 2          // long enough to judge it
             player.volume = 1.0
             player.prepareToPlay()
             player.play()
@@ -138,18 +208,27 @@ final class RingtonePlayer: NSObject {
         }
     }
 
+    /// Whether a picker preview is currently audible.
+    var isPreviewing: Bool { previewPlayer?.isPlaying ?? false }
+
     func stopPreview() {
         previewPlayer?.stop()
         previewPlayer = nil
-        deactivateSessionIfIdle()
+        if !previewSessionOpen { deactivateSessionIfIdle() }
     }
 
     // MARK: - Bundle lookup
 
     /// Look up a bundled resource given a full file name like "radar.wav".
+    /// Imported ("My own") sounds aren't in the bundle: they live in the
+    /// custom sounds folder, which is checked second.
     private static func url(forFile fileName: String) -> URL? {
         let name = (fileName as NSString).deletingPathExtension
         let ext = (fileName as NSString).pathExtension
-        return Bundle.main.url(forResource: name, withExtension: ext.isEmpty ? nil : ext)
+        if let bundled = Bundle.main.url(forResource: name, withExtension: ext.isEmpty ? nil : ext) {
+            return bundled
+        }
+        let custom = AlarmSound.customDirectory.appendingPathComponent(fileName)
+        return FileManager.default.fileExists(atPath: custom.path) ? custom : nil
     }
 }

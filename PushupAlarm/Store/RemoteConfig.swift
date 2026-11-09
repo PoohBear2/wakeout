@@ -3,7 +3,7 @@ import CryptoKit
 
 /// Remote config + A/B experiments without an SDK (Milestone 14).
 ///
-/// Every conversion knob — how many alarms are free, where the onboarding
+/// Every conversion knob — what Basic includes, where the onboarding
 /// paywall sits, which paywall blocks show, social proof copy — reads from
 /// here instead of being hardcoded, so it can be changed by editing ONE
 /// static JSON file (`site/config.json`, served by GitHub Pages) without an
@@ -20,10 +20,12 @@ import CryptoKit
 ///
 /// ```json
 /// {
-///   "freeAlarmLimit": 2,
+///   "freeExercises": ["pushup", "squat"],
+///   "freeCoachReports": 2,
 ///   "experiments": {
-///     "free_alarms": {
-///       "variants": { "two": { "freeAlarmLimit": 2 }, "one": { "freeAlarmLimit": 1 } }
+///     "free_exercises": {
+///       "variants": { "two": { "freeExercises": ["pushup", "squat"] },
+///                     "one": { "freeExercises": ["pushup"] } }
 ///     }
 ///   }
 /// }
@@ -37,8 +39,25 @@ final class RemoteConfig: ObservableObject {
 
     // MARK: - Knobs (defaults = what ships if the fetch never succeeds)
 
-    /// Alarms that ring before the lock.
+    /// LEGACY model switch. false (default) = freemium: the free alarm
+    /// always rings and Pro unlocks the extras. true = the older hard lock:
+    /// `freeAlarmLimit` alarms ring with everything unlocked, then no alarm
+    /// rings until the user subscribes.
+    @Published private(set) var hardLockAfterFreeAlarms = false
+    /// Legacy hard-lock model only: alarms that ring before the lock.
     @Published private(set) var freeAlarmLimit = 2
+    /// Free "try it" practice sessions of Pro exercises.
+    @Published private(set) var freeWorkoutLimit = 2
+    /// The exercises Basic includes (raw `Exercise` names in the JSON).
+    @Published private(set) var freeExercises: Set<Exercise> = [.pushup, .squat]
+    /// Sessions that get the coach's full review for free.
+    @Published private(set) var freeCoachReports = 2
+    /// The first post-alarm offer follows this many beaten alarms.
+    @Published private(set) var proactiveOfferAfterAlarms = 3
+    /// Lifetime cap on offers the user didn't ask for (after onboarding).
+    @Published private(set) var proactiveOfferMax = 2
+    /// Minimum days between two such offers.
+    @Published private(set) var proactiveOfferMinDays = 5
     /// Show the 3-question quiz + "building your plan" step in onboarding.
     @Published private(set) var onboardingQuizEnabled = true
     /// Present the onboarding paywall inside onboarding as its closing
@@ -139,7 +158,17 @@ final class RemoteConfig: ObservableObject {
         func bool(_ k: String, _ cur: Bool) -> Bool { (merged[k] as? NSNumber)?.boolValue ?? cur }
         func str(_ k: String, _ cur: String) -> String { merged[k] as? String ?? cur }
 
+        hardLockAfterFreeAlarms = bool("hardLockAfterFreeAlarms", hardLockAfterFreeAlarms)
+        if let names = merged["freeExercises"] as? [String] {
+            let parsed = Set(names.compactMap { Exercise(rawValue: $0) })
+            if !parsed.isEmpty { freeExercises = parsed }
+        }
+        freeCoachReports = max(0, int("freeCoachReports", freeCoachReports))
+        proactiveOfferAfterAlarms = max(1, int("proactiveOfferAfterAlarms", proactiveOfferAfterAlarms))
+        proactiveOfferMax = max(0, int("proactiveOfferMax", proactiveOfferMax))
+        proactiveOfferMinDays = max(0, int("proactiveOfferMinDays", proactiveOfferMinDays))
         freeAlarmLimit = max(1, int("freeAlarmLimit", freeAlarmLimit))
+        freeWorkoutLimit = max(0, int("freeWorkoutLimit", freeWorkoutLimit))
         onboardingQuizEnabled = bool("onboardingQuizEnabled", onboardingQuizEnabled)
         onboardingPaywallBeforePermissions = bool("onboardingPaywallBeforePermissions", onboardingPaywallBeforePermissions)
         paywallOutcomeFeatures = bool("paywallOutcomeFeatures", paywallOutcomeFeatures)

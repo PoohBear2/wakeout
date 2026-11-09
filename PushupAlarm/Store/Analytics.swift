@@ -51,6 +51,9 @@ enum Analytics {
         case purchased          = "purchase_completed"
         case restored           = "purchase_restored"
         case freeAlarmSpent     = "free_alarm_spent"
+        case workoutStarted     = "workout_started"
+        case freeWorkoutSpent   = "free_workout_spent"
+        case workoutLocked      = "workout_locked"
         case ratingPromptShown  = "rating_prompt_shown"
         // Milestone 14 — onboarding quiz, exit intent, win-back
         case quizAnswered       = "onboarding_quiz_answered"

@@ -2,51 +2,58 @@ import SwiftUI
 import Charts
 import UIKit
 
-/// The Stats screen (M5), with a shareable card in the toolbar (M7).
+/// The Stats tab: streaks and totals for everyone; the 14-day trend and the
+/// calendar are Pro (shown blurred, with one line to unlock — no popups).
+/// A shareable card sits next to the title.
 struct StatsView: View {
     @EnvironmentObject private var stats: StatsStore
-    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var storeManager: StoreManager
+    @EnvironmentObject private var router: AppRouter
 
     @State private var shareImage: Image?
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AppBackdrop()
-                if stats.events.isEmpty {
-                    emptyState
-                } else {
-                    ScrollView {
-                        VStack(spacing: 24) {
-                            SummaryGrid()
-                            FormReportSection()
-                            TrendChart()
-                            CalendarHeatmap()
-                        }
-                        .padding()
-                    }
-                }
-            }
-            .navigationTitle(L("Stats"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    if let shareImage {
-                        ShareLink(item: shareImage,
-                                  preview: SharePreview(L("My Wakeout streak"), image: shareImage)) {
-                            Image(systemName: "square.and.arrow.up")
+            ScrollView {
+                VStack(spacing: 16) {
+                    HStack(alignment: .top) {
+                        TabTitle(title: L("Stats"), subtitle: L("Every rep you've banked."))
+                        if let shareImage {
+                            ShareLink(item: shareImage,
+                                      preview: SharePreview(L("My Wakeout streak"), image: shareImage)) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.body.weight(.bold))
+                                    .frame(width: 42, height: 42)
+                                    .background(Circle().fill(Color.secondary.opacity(0.12)))
+                            }
+                            .accessibilityLabel(L("Share"))
                         }
                     }
+                    .padding(.horizontal, 4)
+
+                    if stats.events.isEmpty {
+                        emptyState
+                    } else {
+                        SummaryGrid()
+                        ExerciseBreakdown()
+                        TrendChart()
+                            .proLocked(storeManager.isStatsLocked, title: L("14-day trend")) {
+                                router.paywall = .stats
+                            }
+                        CalendarHeatmap()
+                            .proLocked(storeManager.isStatsLocked, title: L("Your calendar")) {
+                                router.paywall = .stats
+                            }
+                    }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Done")) { dismiss() }
-                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
             }
-            // Rendered once per presentation, AFTER the first frame is up:
-            // `ImageRenderer` is synchronous main-actor work (a 1200×1200
-            // card at 2×), so yield for a beat first or it runs during the
-            // sheet's presentation animation.
-            .task {
+            .background(SeasonalBackdrop(subtle: true))
+            .toolbar(.hidden, for: .navigationBar)
+            // Rendered AFTER the first frame is up: `ImageRenderer` is
+            // synchronous main-actor work (a 1200×1200 card at 2×).
+            .task(id: stats.events.count) {
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
                 renderShareCard()
@@ -55,7 +62,7 @@ struct StatsView: View {
     }
 
     private func renderShareCard() {
-        guard shareImage == nil, !stats.events.isEmpty else { return }
+        guard !stats.events.isEmpty else { return }
         shareImage = ShareCardRenderer.image(
             headline: L("My mornings"),
             streak: stats.currentStreak,
@@ -63,20 +70,65 @@ struct StatsView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "chart.bar.xaxis")
-                .font(.system(size: 44, weight: .light))
-                .foregroundStyle(Theme.gradient)
-                .padding(26)
-                .glassCard(cornerRadius: 28)
+        VStack(spacing: 12) {
+            Text("📊").font(.system(size: 50))
             Text(L("No workouts yet"))
-                .font(.headline)
-                .padding(.top, 6)
-            Text(L("Finish a pushup alarm and your stats will show up here."))
+                .font(.title3.weight(.heavy))
+            Text(L("Beat an alarm or try an exercise and your streak starts here."))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 40)
+            Button { router.tab = .exercises } label: {
+                Text(L("Browse exercises"))
+            }
+            .buttonStyle(BubbleButtonStyle(compact: true))
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .bubbleCard(cornerRadius: 28, padding: 24)
+    }
+}
+
+// MARK: - By exercise
+
+/// All-time amount per exercise, as coloured bars — which moves you
+/// actually do.
+private struct ExerciseBreakdown: View {
+    @EnvironmentObject private var stats: StatsStore
+
+    var body: some View {
+        let totals = stats.totalsByExercise
+        let done = Exercise.allCases.filter { (totals[$0] ?? 0) > 0 }
+            .sorted { (totals[$0] ?? 0) > (totals[$1] ?? 0) }
+        let top = Double(done.compactMap { totals[$0] }.max() ?? 1)
+        if !done.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                BubbleHeader(emoji: "🏅", title: L("By exercise"))
+                ForEach(done) { exercise in
+                    let amount = totals[exercise] ?? 0
+                    HStack(spacing: 10) {
+                        ExerciseBadge(exercise: exercise, size: 30, animated: false)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(exercise.title).font(.subheadline.weight(.bold))
+                                Spacer()
+                                Text(exercise.kind == .hold ? Exercise.durationText(amount) : "\(amount)")
+                                    .font(.subheadline.weight(.heavy))
+                                    .monospacedDigit()
+                            }
+                            GeometryReader { geo in
+                                Capsule().fill(Color.secondary.opacity(0.12))
+                                    .overlay(alignment: .leading) {
+                                        Capsule().fill(exercise.gradient)
+                                            .frame(width: max(6, geo.size.width * Double(amount) / top))
+                                    }
+                            }
+                            .frame(height: 7)
+                        }
+                    }
+                }
+            }
+            .bubbleCard()
         }
     }
 }
@@ -86,46 +138,49 @@ struct StatsView: View {
 private struct SummaryGrid: View {
     @EnvironmentObject private var stats: StatsStore
 
-    private var columns: [GridItem] { [GridItem(.flexible()), GridItem(.flexible())] }
+    private var columns: [GridItem] { [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)] }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 12) {
-            StatTile(title: L("Current streak"), value: "\(stats.currentStreak)",
-                     unit: stats.currentStreak == 1 ? L("day") : L("days"), systemImage: "flame.fill")
-            StatTile(title: L("Best streak"), value: "\(stats.bestStreak)",
-                     unit: stats.bestStreak == 1 ? L("day") : L("days"), systemImage: "trophy.fill")
-            StatTile(title: L("Completion rate"), value: "\(Int((stats.completionRate * 100).rounded()))%",
-                     unit: L("of alarms"), systemImage: "checkmark.circle.fill")
-            StatTile(title: L("Total pushups"), value: "\(stats.totalPushups)",
-                     unit: L("all time"), systemImage: "figure.strengthtraining.traditional")
+        LazyVGrid(columns: columns, spacing: 10) {
+            StatTile(emoji: "🔥", value: "\(stats.currentStreak)",
+                     title: stats.currentStreak == 1 ? L("day streak") : L("days streak"))
+            StatTile(emoji: "🏆", value: "\(stats.bestStreak)", title: L("best streak"))
+            StatTile(emoji: "💪", value: "\(stats.totalReps)", title: L("total reps"))
+            if stats.completionRate > 0 {
+                StatTile(emoji: "✅", value: "\(Int((stats.completionRate * 100).rounded()))%",
+                         title: L("alarms beaten"))
+            } else {
+                StatTile(emoji: "📅", value: "\(stats.dailyPushups().count)", title: L("days completed"))
+            }
         }
     }
 }
 
 private struct StatTile: View {
-    let title: String
+    let emoji: String
     let value: String
-    let unit: String
-    let systemImage: String
+    let title: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 7) {
-                IconChip(systemName: systemImage, size: 26)
+        HStack(spacing: 10) {
+            Text(emoji).font(.title)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(value)
+                    .font(.title.weight(.heavy))
+                    .monospacedDigit()
+                    .tracking(-0.5)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                 Text(title)
-                    .techLabel()
-                    .lineLimit(2)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            Text(value)
-                .font(.system(.title, weight: .bold))
-                .monospacedDigit()
-                .tracking(-0.5)
-            Text(unit).font(.caption2).foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .glassCard(cornerRadius: 18)
+        .bubbleCard(cornerRadius: 22, padding: 14)
     }
 }
 
@@ -137,13 +192,13 @@ private struct TrendChart: View {
     var body: some View {
         let data = stats.recentDailyTotals(days: 14)
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("Pushups over time")).font(.headline)
-            Text(L("Last 14 days")).techLabel()
+            Text(L("Activity over time")).font(.headline)
+            Text(L("Last 14 days")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
 
             Chart(data) { item in
                 BarMark(
                     x: .value("Day", item.date, unit: .day),
-                    y: .value("Pushups", item.pushups)
+                    y: .value("Reps", item.pushups)
                 )
                 .foregroundStyle(Theme.accent.gradient)
                 .cornerRadius(4)
@@ -158,8 +213,7 @@ private struct TrendChart: View {
             .frame(height: 200)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .glassCard(cornerRadius: 18)
+        .bubbleCard(cornerRadius: 24, padding: 16)
     }
 }
 
@@ -227,7 +281,7 @@ private struct CalendarHeatmap: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .glassCard(cornerRadius: 18)
+        .bubbleCard(cornerRadius: 24, padding: 0)
     }
 
     private var header: some View {
@@ -292,8 +346,8 @@ private struct CalendarHeatmap: View {
             .background(RoundedRectangle(cornerRadius: 6).fill(fillColor))
             .overlay(RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(isToday ? Theme.accent : .clear, lineWidth: 2))
-            .accessibilityLabel(formScore.map { L("%d: %d pushups, form %@", day, reps, FormReport.gradeWord(for: $0)) }
-                                ?? L("%d: %d pushups", day, reps))
+            .accessibilityLabel(formScore.map { L("%d: %d reps, form %@", day, reps, FormReport.gradeWord(for: $0)) }
+                                ?? L("%d: %d reps", day, reps))
         }
 
 

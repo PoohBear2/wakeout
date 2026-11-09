@@ -2,31 +2,36 @@ import SwiftUI
 import StoreKit
 
 /// Where the paywall was opened from. Each moment gets its own headline
-/// and sub-copy, because "you just did it" converts differently from "you
-/// tapped a locked button" — and the context is logged with every
-/// `paywall_seen` so the funnel shows WHICH moment pays.
+/// and sub-copy — someone who tapped a locked sound wants to hear about
+/// sounds — and the context is logged with every `paywall_seen` so the
+/// funnel shows WHICH moment pays.
 enum PaywallContext: String, Identifiable {
-    /// Upgrade button, Settings, a locked feature.
+    /// The crown, Settings ▸ See Pro.
     case general
-    /// Right after onboarding — the plan is built, the offer made.
+    /// The closing screen of onboarding.
     case onboarding
-    /// The free alarm's pushups were just completed: the product has proven
-    /// itself seconds ago.
+    /// One of the rare offers after a beaten alarm.
     case postAlarm
-    /// The free alarm is spent (or Pro lapsed) and the user tapped something:
-    /// the win-back screen.
+    /// LEGACY hard-lock model only: the free alarms are spent.
     case locked
-    /// A free user tried to add a second wake-up alarm.
+    /// A free user tried to add a second alarm.
     case secondAlarm
+    /// A Pro exercise (picker, catalog, or out of free tries).
+    case exercise
+    /// A Pro sound, or importing a song.
+    case sound
+    /// A coach review past the free ones.
+    case coach
+    /// The detailed half of Stats.
+    case stats
+    case wakeCheck
+    case bedtime
 
     var id: String { rawValue }
 
-    /// High-intent moments get the exit-intent confirmation on close.
+    /// Kept for analytics continuity; the exit-intent dialog is retired.
     var exitIntentEligible: Bool {
-        switch self {
-        case .onboarding, .postAlarm, .locked: return true
-        case .general, .secondAlarm:           return false
-        }
+        self == .onboarding || self == .postAlarm || self == .locked
     }
 }
 
@@ -35,7 +40,7 @@ enum PaywallContext: String, Identifiable {
 ///
 /// Leads with the **yearly** subscription ($17.99/yr) as the hero; the
 /// **monthly** plan ($3.99/mo) as the low-commitment option. No free trial —
-/// the free alarms are the trial. A lapsed subscriber with a StoreKit
+/// Basic is free forever. A lapsed subscriber with a StoreKit
 /// **win-back offer** sees that instead.
 ///
 /// While `RemoteConfig.launchPriceEndsAt` is in the future the header
@@ -44,9 +49,9 @@ enum PaywallContext: String, Identifiable {
 /// Connect (existing subscribers keep their price), so nothing here is
 /// a fake countdown.
 ///
-/// Blocks, top to bottom: header → outcome-led feature list → plan cards →
-/// CTA → (onboarding only) "use my free alarms first" → legal. Closing a
-/// high-intent paywall with the X asks once.
+/// Blocks, top to bottom: header → outcome-led feature list (ending with
+/// what Basic already includes) → plan cards → CTA → (onboarding only)
+/// "Continue with Basic" → legal. The X closes it, always, first tap.
 ///
 /// Prices come from StoreKit (`displayPrice`); a dash is shown until products
 /// have loaded. The yearly card's "SAVE n%" badge and per-month breakdown are
@@ -81,7 +86,7 @@ struct PaywallView: View {
                 }
                 .padding(24)
             }
-            .background(AppBackdrop())
+            .background(SeasonalBackdrop(subtle: true))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -127,14 +132,10 @@ struct PaywallView: View {
 
     // MARK: - Close / exit intent
 
+    /// X closes the paywall. Period. The "Leave without Pro?" exit-intent
+    /// dialog is retired (M15): a close is a close — no second ask.
     private func closeTapped() {
-        if config.exitIntentEnabled, context.exitIntentEligible, !store.isPro,
-           store.yearly != nil {
-            Analytics.log(.exitIntentShown, ["context": context.rawValue])
-            showingExitIntent = true
-        } else {
-            closeForReal()
-        }
+        closeForReal()
     }
 
     private func closeForReal(reason: String = "close") {
@@ -153,13 +154,7 @@ struct PaywallView: View {
     private var exitIntentMessage: String {
         var lines: [String] = []
         if let line = launchPriceLine { lines.append(line) }
-        switch context {
-        case .onboarding:
-            lines.append(L("You can still use your %d free alarms first.", StoreManager.freeAlarmLimit))
-        case .postAlarm, .locked:
-            lines.append(L("No alarm will ring until you pick a plan."))
-        default: break
-        }
+        if context == .locked { lines.append(L("Alarms off until you pick a plan.")) }
         return lines.joined(separator: "\n")
     }
 
@@ -172,12 +167,15 @@ struct PaywallView: View {
 
     private var header: some View {
         VStack(spacing: 14) {
-            Image(systemName: "bolt.badge.clock.fill")
-                .font(.system(size: 44, weight: .medium))
-                .foregroundStyle(Theme.gradient)
-                .padding(22)
-                .glassCard(cornerRadius: 26)
-                .shadow(color: Theme.indigo.opacity(0.25), radius: 14, y: 6)
+            // The catalog, looping: what Pro is, at a glance.
+            HStack(spacing: -10) {
+                ForEach([Exercise.jumpingJack, .plank, .burpee], id: \.self) { e in
+                    ExerciseBadge(exercise: e, size: 62)
+                        .rotationEffect(.degrees(e == .jumpingJack ? -8 : e == .burpee ? 8 : 0))
+                        .offset(y: e == .plank ? -8 : 0)
+                }
+            }
+            .padding(.top, 6)
             HStack(spacing: 8) {
                 Text("Wakeout")
                     .font(.largeTitle.weight(.bold))
@@ -224,7 +222,7 @@ struct PaywallView: View {
         return L("Launch price — goes up to %@ / yr after %@", config.launchPriceNext, day)
     }
 
-    /// Outcome first. The quiz goal, when known, makes it personal.
+    /// Outcome first, and about what the user just reached for.
     private var headline: String {
         switch context {
         case .general:
@@ -234,11 +232,15 @@ struct PaywallView: View {
                 return L("Your plan is ready — lock in %d%% off", config.launchPriceOffPercent)
             }
             return OnboardingQuiz.goal?.paywallHeadline ?? L("Your plan is ready")
-        case .postAlarm:  return L("You did it. Keep the streak alive.")
-        case .locked:     return store.hasEverBeenPro
-                                ? L("Welcome back")
-                                : L("Your free alarms are used up")
-        case .secondAlarm: return L("Add a second alarm")
+        case .postAlarm:   return L("You're on a roll. Make it stick.")
+        case .locked:      return store.hasEverBeenPro ? L("Welcome back") : L("Your free alarms are used up")
+        case .secondAlarm: return L("Add another alarm")
+        case .exercise:    return L("Unlock every exercise")
+        case .sound:       return L("Wake up to any sound")
+        case .coach:       return L("Your coach, every session")
+        case .stats:       return L("See the whole picture")
+        case .wakeCheck:   return L("Make sure you stay up")
+        case .bedtime:     return L("Wind down, wake up better")
         }
     }
 
@@ -248,18 +250,30 @@ struct PaywallView: View {
             return L("Go yearly and save, or pay monthly. Cancel anytime.")
         case .onboarding:
             if let wake = OnboardingQuiz.wakeTimeText {
-                return L("Wakeout will get you up at %@, every day. Lock in Pro now — or try your %d free alarms first.", wake, StoreManager.freeAlarmLimit)
+                return L("Wakeout will get you up at %@. Go Pro for every exercise and sound, or keep Basic. It's free forever.", wake)
             }
-            return L("Set it, do the pushups, feel it work. Lock in Pro now — or try your %d free alarms first.", StoreManager.freeAlarmLimit)
+            return L("Go Pro for every exercise and sound, or keep Basic. It's free forever.")
         case .postAlarm:
-            return L("That was your last free alarm. Go Pro to keep waking up like this.")
+            return L("Pro keeps mornings fresh: new exercises, new sounds, and your coach after every one.")
         case .locked:
             if store.hasEverBeenPro {
                 return L("Your Pro plan has ended. Pick a plan to switch your alarms back on.")
             }
             return L("No alarm will ring until you choose a plan. Go yearly and save, or pay monthly.")
         case .secondAlarm:
-            return L("Free includes one wake-up alarm at a time. Pro lets you set as many as you need — weekdays, weekends, naps.")
+            return L("Basic includes one alarm. Pro lets you set as many as you need: weekdays, weekends, naps.")
+        case .exercise:
+            return L("Jumping jacks, planks, sit-ups, lunges, high knees, burpees, or a surprise every morning.")
+        case .sound:
+            return L("100+ sounds, from birdsong to air-raid sirens. Or bring your own song.")
+        case .coach:
+            return L("One clear tip after every workout, with your history, so each morning is a little better.")
+        case .stats:
+            return L("Your 14-day trend and a calendar of every morning you showed up.")
+        case .wakeCheck:
+            return L("Wakeout asks “Still up?” a few minutes later. No answer, and the alarm rings again.")
+        case .bedtime:
+            return L("A calm alarm at night: a few easy reps, then lights out.")
         }
     }
 
@@ -281,28 +295,23 @@ struct PaywallView: View {
 
     // MARK: - Features
 
-    /// Outcomes, not inventory: "unlimited alarms" is the reason people pay,
-    /// so it leads and is framed as what it does for them.
+    /// Outcomes, not inventory — and what Basic already gives, so the
+    /// choice is honest: Pro is more, not the only way to use the app.
     private var featureList: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if config.paywallOutcomeFeatures {
-                FeatureRow(icon: "alarm.waves.left.and.right.fill", title: L("Never oversleep again"),
-                           subtitle: L("Unlimited alarms, every sound — it won’t stop until you’re up."))
-                FeatureRow(icon: "figure.strengthtraining.traditional", title: L("Wake up actually awake"),
-                           subtitle: L("Pushups counted by the camera — no snooze, no fake-outs."))
-                FeatureRow(orb: true, title: L("Get stronger every morning"),
-                           subtitle: L("AI Coach grades depth, tempo and balance after every alarm."))
-                FeatureRow(icon: "chart.bar.xaxis", title: L("Watch the streak grow"),
-                           subtitle: L("Stats, calendar and form quality over time. 8 languages."))
-            } else {
-                FeatureRow(icon: "alarm.waves.left.and.right.fill", title: L("Unlimited alarms"),
-                           subtitle: L("As many wake-up alarms as you need, every sound unlocked."))
-                FeatureRow(icon: "globe", title: L("8 languages"),
-                           subtitle: L("English, Spanish, French, German, Portuguese, Chinese, Japanese, and Hindi."))
-                FeatureRow(orb: true, title: L("AI Coach feedback"),
-                           subtitle: L("Your pushups analyzed after every alarm — depth, tempo, balance."))
-                FeatureRow(icon: "chart.bar.xaxis", title: L("Full stats & streaks"),
-                           subtitle: L("Pushups and form quality over time, streaks, calendar."))
+            FeatureRow(emoji: "🤸", title: L("Never the same morning twice"),
+                       subtitle: L("All 8 camera-counted exercises, plus Surprise me."))
+            FeatureRow(emoji: "🎵", title: L("Wake up to anything"),
+                       subtitle: L("100+ sounds for every season, or your own songs."))
+            FeatureRow(orb: true, title: L("Get better every day"),
+                       subtitle: L("Your coach reviews every session, with history."))
+            FeatureRow(emoji: "👀", title: L("Actually stay up"),
+                       subtitle: L("Wake-up check, more alarms, bedtime wind-down, full stats."))
+            if context != .locked {
+                Text(L("Basic stays free: one alarm, push-ups and squats, the classic sounds."))
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -402,13 +411,12 @@ struct PaywallView: View {
     }
 
     /// Onboarding only: the explicit "not now" — an honest decline that is
-    /// measured (`reason: free_first`) instead of a hunt for the X. It
-    /// skips the exit-intent dialog: the user has just made a choice.
+    /// measured (`reason: free_first`) instead of a hunt for the X.
     private var freeFirstButton: some View {
         Button {
             closeForReal(reason: "free_first")
         } label: {
-            Text(L("Try my %d free alarms first", StoreManager.freeAlarmLimit))
+            Text(L("Continue with Basic (free)"))
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
@@ -480,8 +488,8 @@ struct PaywallView: View {
 // MARK: - Subviews
 
 private struct FeatureRow: View {
-    var icon: String = ""
-    /// Show the AI Coach's energy orb instead of a symbol chip.
+    var emoji: String = ""
+    /// Show the AI Coach's energy orb instead of an emoji chip.
     var orb: Bool = false
     let title: String
     let subtitle: String
@@ -490,9 +498,9 @@ private struct FeatureRow: View {
         HStack(alignment: .top, spacing: 14) {
             if orb {
                 EnergyOrbView(size: 24)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 38, height: 38)
             } else {
-                IconChip(systemName: icon, size: 34)
+                EmojiIcon(emoji: emoji, size: 38)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)

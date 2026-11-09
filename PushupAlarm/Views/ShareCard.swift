@@ -28,12 +28,12 @@ struct ShareCard: View {
 
                 HStack(spacing: 28) {
                     metric(value: "\(streak)", label: L("day streak"), icon: "flame.fill")
-                    metric(value: "\(totalPushups)", label: L("total pushups"), icon: "figure.strengthtraining.traditional")
+                    metric(value: "\(totalPushups)", label: L("total reps"), icon: "figure.strengthtraining.traditional")
                 }
 
                 Spacer()
 
-                Text(L("Get up. Do pushups. Win the morning."))
+                Text(L("Get up. Move. Win the morning."))
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.white.opacity(0.85))
             }

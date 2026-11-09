@@ -22,13 +22,9 @@ import UserNotifications
 /// `StoreKit.Transaction.currentEntitlements`, and a background listener keeps it fresh
 /// (renewals, refunds, Ask-to-Buy approvals, purchases on other devices).
 ///
-/// This type also owns the app's **gating rules** so there's one place to change
-/// what's free vs. Pro. The free tier is measured in alarms RUNG:
-/// `freeAlarmLimit` alarm(s) (wake-up or bedtime) ring with the FULL Pro
-/// feature set; after that `isLocked` puts every action behind the paywall.
-/// Pro is also never re-tried for free: once an Apple ID has held Pro on this
-/// install, a lapsed subscription locks the app immediately — the user
-/// has to subscribe again, not ring another free alarm.
+/// This type also owns the app's **gating rules** — what is Basic (free)
+/// and what is Pro — so there's one place to change them (see "Gating
+/// rules" below).
 @MainActor
 final class StoreManager: ObservableObject {
     static let shared = StoreManager()
@@ -56,84 +52,165 @@ final class StoreManager: ObservableObject {
     }
 
     // MARK: - Gating rules (single source of truth)
+    //
+    // Wakeout is FREEMIUM, the way the big alarm apps are:
+    //
+    //   Basic (free, forever)
+    //     • one alarm that ALWAYS rings — the free tier never stops an alarm
+    //     • the free exercises (push-ups and squats), every difficulty
+    //     • the Default sounds, gentle wake-up, labels, quick alarms
+    //     • streak and totals; unlimited practice of the free exercises
+    //     • the coach's full review of the first few sessions
+    //
+    //   Pro
+    //     • every exercise + "Surprise me"
+    //     • the whole sound library and your own songs
+    //     • the coach's review of every session, with history
+    //     • full stats, more alarms, wake-up check, the bedtime wind-down
+    //
+    // Nothing a free user set up ever silently breaks: if Pro lapses, an
+    // alarm that used a Pro exercise or sound still rings — with push-ups
+    // and the Classic tone (`effective(_:)`).
+    //
+    // `RemoteConfig.hardLockAfterFreeAlarms` (off by default) restores the
+    // older model — N free alarms with everything unlocked, then nothing
+    // rings until the user subscribes — without an app update.
 
-    /// How many alarms ring for free. Every alarm that goes off — a wake-up
-    /// alarm or the bedtime alarm — spends one. Once they're used up, every
-    /// action in the app opens the paywall until the user subscribes.
-    ///
-    /// The free alarms come with EVERY Pro feature (every sound, form
-    /// feedback, Stats) so the trial shows what Pro actually is. The one
-    /// thing they don't include is several wake-up alarms at once
-    /// (`freeConcurrentAlarmLimit`) — one alarm at a time, with everything on.
-    /// Two, not one: the second morning is where the habit (and the
-    /// decision to pay) actually forms, and the count is shown to the
-    /// user at every step so the paywall never surprises them.
-    static var freeAlarmLimit: Int { RemoteConfig.shared.freeAlarmLimit }
+    /// The exercises Basic includes.
+    static var freeExercises: Set<Exercise> { RemoteConfig.shared.freeExercises }
 
-    /// How many wake-up alarms a free user may keep at once. (The bedtime
-    /// alarm lives in Settings and doesn't count toward this.)
+    /// How many wake-up alarms a free user may keep at once.
     static let freeConcurrentAlarmLimit = 1
 
-    /// Whether Pro features are usable right now: the user is Pro, or is
-    /// still inside the free alarm (`!isLocked`). Every feature gate below
-    /// keys off this rather than `isPro`, so the trial is the full product.
-    var hasProFeatures: Bool { !isLocked }
+    /// How many sessions get the coach's full review for free. Counted by
+    /// reports on record, so it needs no bookkeeping of its own.
+    static var freeCoachReports: Int { RemoteConfig.shared.freeCoachReports }
 
-    /// Every sound is open during the free alarm and for Pro.
-    func isSoundLocked(_ sound: AlarmSound) -> Bool {
-        !hasProFeatures && sound.id != AlarmSound.default.id
+    /// Free "try it" practice sessions of Pro exercises.
+    static var freeWorkoutLimit: Int { RemoteConfig.shared.freeWorkoutLimit }
+
+    /// Legacy hard-lock model only: alarms that ring before the lock.
+    static var freeAlarmLimit: Int { RemoteConfig.shared.freeAlarmLimit }
+
+    /// Pro, or (legacy hard-lock model) still inside the free alarms.
+    var hasProFeatures: Bool {
+        RemoteConfig.shared.hardLockAfterFreeAlarms ? !isLocked : isPro
     }
 
-    /// Form feedback (the Form card on the alarm list).
-    var isFormFeedbackLocked: Bool { !hasProFeatures }
+    func isExerciseLocked(_ exercise: Exercise) -> Bool {
+        !hasProFeatures && !Self.freeExercises.contains(exercise)
+    }
 
-    /// Stats.
+    /// The Default shelf is free; everything else (and imported songs) is Pro.
+    func isSoundLocked(_ sound: AlarmSound) -> Bool {
+        !hasProFeatures && (sound.isCustom || sound.category != .default)
+    }
+
+    /// "Surprise me", wake-up check, the bedtime wind-down alarm.
+    var isSurpriseLocked: Bool { !hasProFeatures }
+    var isWakeCheckLocked: Bool { !hasProFeatures }
+    var isBedtimeLocked: Bool { !hasProFeatures }
+
+    /// The coach's detailed review. Free users get the first
+    /// `freeCoachReports` sessions in full; after that the newest review is
+    /// there but covered until they go Pro.
+    func isCoachLocked(reportsOnRecord: Int) -> Bool {
+        !hasProFeatures && reportsOnRecord > Self.freeCoachReports
+    }
+
+    /// Free coach reviews still to come (shown quietly on the Coach tab).
+    func freeCoachReportsLeft(reportsOnRecord: Int) -> Int {
+        max(0, Self.freeCoachReports - reportsOnRecord)
+    }
+
+    /// The detailed half of Stats (calendar, trends, form history).
     var isStatsLocked: Bool { !hasProFeatures }
 
     /// Whether the user may add another wake-up alarm given the current
-    /// count. The free alarm is a single alarm — Pro lifts the cap.
+    /// count. Basic is a single alarm — Pro lifts the cap.
     func canAddAlarm(currentCount: Int) -> Bool {
         isPro || currentCount < Self.freeConcurrentAlarmLimit
     }
 
+    /// The exercises a "Surprise me" alarm may draw from right now.
+    var surprisePool: [Exercise] {
+        Exercise.allCases.filter { !isExerciseLocked($0) }
+    }
+
+    /// The alarm as it will actually ring for THIS user: anything Pro on it
+    /// falls back to its free equivalent when the user isn't Pro, so a
+    /// lapsed plan can never leave someone without their alarm.
+    func effective(_ alarm: Alarm) -> Alarm {
+        guard !hasProFeatures else { return alarm }
+        var a = alarm
+        if isExerciseLocked(a.exercise) {
+            a.exercise = .pushup
+            a.amount = Exercise.pushup.defaultAmount(for: a.difficulty)
+        }
+        if isSoundLocked(AlarmSound.resolve(a.sound)) { a.sound = AlarmSound.default.id }
+        a.surprise = false
+        a.wakeCheckMinutes = 0
+        return a
+    }
+
     /// Lifetime count of alarms that have rung on this install. Persisted
-    /// in `UserDefaults`, so deleting alarms doesn't reset it. Counted for
-    /// Pro users too, so a lapsed subscription doesn't restart the trial.
+    /// in `UserDefaults`, so deleting alarms doesn't reset it.
     @Published private(set) var freeAlarmsUsed: Int
 
-    /// Fresh key on every install and on this update: the counter starts
-    /// at 0 for everyone, so the first alarm is always free.
     private static let freeAlarmsUsedKey = "freeAlarmsUsed.v2"
 
+    /// Lifetime count of free "try it" sessions STARTED on this install — a
+    /// session is spent the moment its first rep is counted, so opening the
+    /// camera and closing it again costs nothing.
+    @Published private(set) var freeWorkoutsUsed: Int
+    private static let freeWorkoutsUsedKey = "freeWorkoutsUsed.v1"
+
     /// Set the first time this install sees an active Pro entitlement and
-    /// never cleared. A former subscriber whose plan has expired is locked
-    /// right away, even if they never rang an alarm while subscribed —
-    /// the free alarm is for people who have never paid, not a fallback
-    /// after Pro lapses.
+    /// never cleared (win-back offers; the legacy lock).
     @Published private(set) var hasEverBeenPro: Bool
     private static let hasEverBeenProKey = "hasEverBeenPro.v1"
 
-    /// True when the user hasn't paid and either the free alarm is spent
-    /// or Pro has lapsed. The alarm list is covered by a paywall that
-    /// can't be dismissed (`ContentView`), and no alarm is registered with
-    /// the system (`AlarmEngine.rescheduleAll`) — buying Pro re-registers
-    /// them.
+    /// LEGACY hard-lock model only (`RemoteConfig.hardLockAfterFreeAlarms`):
+    /// true when the user hasn't paid and either the free alarms are spent
+    /// or Pro has lapsed — no alarm is registered with the system until
+    /// they subscribe. Always false in the default freemium model.
     var isLocked: Bool {
-        !isPro && (hasEverBeenPro || freeAlarmsUsed >= Self.freeAlarmLimit)
+        RemoteConfig.shared.hardLockAfterFreeAlarms
+            && !isPro && (hasEverBeenPro || freeAlarmsUsed >= Self.freeAlarmLimit)
     }
 
-    /// Free alarms still to ring before the lock — what the alarm list's
-    /// free-tier banner shows, so the paywall never comes as a surprise.
+    /// Legacy hard-lock model: free alarms still to ring before the lock.
     var freeAlarmsRemaining: Int {
         hasEverBeenPro ? 0 : max(0, Self.freeAlarmLimit - freeAlarmsUsed)
     }
 
+    /// Free "try it" sessions of Pro exercises still available.
+    var freeWorkoutsRemaining: Int {
+        max(0, Self.freeWorkoutLimit - freeWorkoutsUsed)
+    }
+
+    /// Whether practising `exercise` opens the camera (rather than the
+    /// paywall): always for a free exercise or a Pro user; for a Pro
+    /// exercise, while a free try is left.
+    func canPractice(_ exercise: Exercise) -> Bool {
+        !isExerciseLocked(exercise) || freeWorkoutsRemaining > 0
+    }
+
+    /// The first rep of a practice session was just counted. Only a free
+    /// user trying a PRO exercise spends a try.
+    func registerWorkoutStarted(_ exercise: Exercise = .pushup) {
+        Analytics.log(.workoutStarted, ["is_pro": isPro, "exercise": exercise.rawValue])
+        guard isExerciseLocked(exercise) else { return }
+        freeWorkoutsUsed += 1
+        UserDefaults.standard.set(freeWorkoutsUsed, forKey: Self.freeWorkoutsUsedKey)
+        if freeWorkoutsUsed == Self.freeWorkoutLimit {
+            Analytics.log(.freeWorkoutSpent)
+        }
+    }
+
     /// Sanity check at launch against the stats log, which records every
     /// alarm that has ever rung on this install: the counter can never
-    /// claim MORE rings than are on record. If it somehow does (a corrupted
-    /// or stale value), it's pulled back down, so nobody is ever locked out
-    /// of alarms they never used. It is never raised here — the log is only
-    /// a ceiling, not the source of the count.
+    /// claim MORE rings than are on record.
     func reconcileFreeAlarms(ringsOnRecord: Int) {
         let capped = max(0, min(freeAlarmsUsed, ringsOnRecord))
         guard capped != freeAlarmsUsed else { return }
@@ -141,16 +218,52 @@ final class StoreManager: ObservableObject {
         UserDefaults.standard.set(freeAlarmsUsed, forKey: Self.freeAlarmsUsedKey)
     }
 
-    /// An alarm has just started ringing: spend one free alarm. Called once
-    /// per occurrence by the engine (a challenge that re-rings after the
-    /// app was killed mid-pushups was already counted).
+    /// An alarm has just started ringing. Called once per occurrence by the
+    /// engine.
     func registerAlarmRing() {
         freeAlarmsUsed += 1
         UserDefaults.standard.set(freeAlarmsUsed, forKey: Self.freeAlarmsUsedKey)
-        Analytics.log(.alarmRang, ["is_pro": isPro, "free_alarms_used": freeAlarmsUsed])
-        if !isPro, freeAlarmsUsed == Self.freeAlarmLimit {
+        Analytics.log(.alarmRang, ["is_pro": isPro, "alarms_rung": freeAlarmsUsed])
+        if !isPro, RemoteConfig.shared.hardLockAfterFreeAlarms, freeAlarmsUsed == Self.freeAlarmLimit {
             Analytics.log(.freeAlarmSpent)
         }
+    }
+
+    // MARK: - Proactive offers (the ONLY paywalls the user didn't ask for)
+    //
+    // Every other paywall opens because the user tapped something marked
+    // Pro. These are the exceptions, and they are rationed hard so the app
+    // never nags: one at the end of onboarding, and after that at most
+    // `proactiveOfferMax` more in the app's lifetime, only right after a
+    // win (an alarm beaten), never closer together than
+    // `proactiveOfferMinDays`, and never once the user has said no twice.
+
+    private static let proactiveCountKey = "proactiveOffers.count"
+    private static let proactiveLastKey = "proactiveOffers.last"
+
+    /// Should the post-alarm offer follow this celebration?
+    /// - Parameter completedAlarms: alarms beaten so far, including this one.
+    func shouldOfferAfterAlarm(completedAlarms: Int) -> Bool {
+        guard !isPro else { return false }
+        if RemoteConfig.shared.hardLockAfterFreeAlarms { return isLocked }
+        let config = RemoteConfig.shared
+        let defaults = UserDefaults.standard
+        let shown = defaults.integer(forKey: Self.proactiveCountKey)
+        guard shown < config.proactiveOfferMax else { return false }
+        if let last = defaults.object(forKey: Self.proactiveLastKey) as? Date,
+           Date().timeIntervalSince(last) < Double(config.proactiveOfferMinDays) * 86_400 {
+            return false
+        }
+        // The first comes once the habit has had a few mornings to prove
+        // itself; any later one waits for a real milestone.
+        let first = config.proactiveOfferAfterAlarms
+        return shown == 0 ? completedAlarms >= first : completedAlarms >= first * 4
+    }
+
+    func noteProactiveOfferShown() {
+        let defaults = UserDefaults.standard
+        defaults.set(defaults.integer(forKey: Self.proactiveCountKey) + 1, forKey: Self.proactiveCountKey)
+        defaults.set(Date(), forKey: Self.proactiveLastKey)
     }
 
     // MARK: - Published state
@@ -187,10 +300,17 @@ final class StoreManager: ObservableObject {
     var lifetime: Product? { products.first { $0.id == ProductID.lifetime } }
 
     private var updatesTask: Task<Void, Never>?
+    private static let lastKnownProKey = "lastKnownIsPro.v1"
 
     private init() {
         freeAlarmsUsed = UserDefaults.standard.integer(forKey: Self.freeAlarmsUsedKey)
+        freeWorkoutsUsed = UserDefaults.standard.integer(forKey: Self.freeWorkoutsUsedKey)
         hasEverBeenPro = UserDefaults.standard.bool(forKey: Self.hasEverBeenProKey)
+        // Start from what StoreKit said last time: the real answer arrives
+        // a moment after launch (`refreshEntitlements`), and without this a
+        // subscriber would be treated as free for that moment — long enough
+        // for the alarm sync to swap their sounds out and back in.
+        isPro = UserDefaults.standard.bool(forKey: Self.lastKnownProKey)
         updatesTask = observeTransactionUpdates()
     }
 
@@ -232,11 +352,17 @@ final class StoreManager: ObservableObject {
                 Analytics.log(.paywallDismissed, ["reason": "cancelled_purchase", "product": product.id])
                 return false
             case .pending:
+                #if DEBUG
+                print("🛒 purchase pending (Ask to Buy / SCA) for \(product.id)")
+                #endif
                 return false
             @unknown default:
                 return false
             }
         } catch {
+            #if DEBUG
+            print("🛒 purchase threw for \(product.id): \(error)")
+            #endif
             lastError = L("Purchase failed. Please try again.")
             return false
         }
@@ -262,6 +388,14 @@ final class StoreManager: ObservableObject {
         var active = false
         var subscribed = false
         for await result in StoreKit.Transaction.currentEntitlements {
+            #if DEBUG
+            switch result {
+            case .verified(let t):
+                print("🛒 entitlement \(t.productID) env=\(t.environment.rawValue) expires=\(String(describing: t.expirationDate)) revoked=\(String(describing: t.revocationDate)) grantsPro=\(Self.grantsPro(t))")
+            case .unverified(let t, let err):
+                print("🛒 UNVERIFIED entitlement \(t.productID): \(err)")
+            }
+            #endif
             guard case .verified(let transaction) = result else { continue }
             if Self.grantsPro(transaction) {
                 active = true
@@ -271,7 +405,14 @@ final class StoreManager: ObservableObject {
             }
         }
 
+        #if DEBUG
+        print("🛒 refreshEntitlements → isPro=\(active) isSubscriber=\(subscribed)")
+        #endif
+        #if DEBUG
+        if DebugHooks.forcePro { active = true }   // `-debugPro 1`
+        #endif
         isPro = active
+        UserDefaults.standard.set(active, forKey: Self.lastKnownProKey)
         isSubscriber = subscribed
         Analytics.setIsPro(active)
         if active, !hasEverBeenPro {

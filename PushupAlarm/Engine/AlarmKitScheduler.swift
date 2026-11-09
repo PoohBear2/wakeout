@@ -78,6 +78,10 @@ final class AlarmKitScheduler {
         /// Bedtime alarm → calm alert copy / calm re-ring sound. Optional so
         /// state saved by builds before it existed still decodes (nil = wake).
         var calm: Bool?
+        /// The alarm's sound id, so re-arms (background launches, no alarm
+        /// store) ring the user's pick on the lock screen and in the
+        /// notification volley. nil = Classic (state from older builds).
+        var sound: String?
     }
 
     /// Is this app alarm the calm bedtime one? Answered from persisted
@@ -86,6 +90,12 @@ final class AlarmKitScheduler {
     private func isCalm(_ appID: UUID) -> Bool {
         registrations[appID]?.calm ?? false
     }
+
+    /// The sound the user chose for this app alarm (persisted; see above).
+    private func soundID(_ appID: UUID) -> String? {
+        registrations[appID]?.sound
+    }
+
 
     /// App alarm id → its single daemon registration. Persisted so an alerting
     /// alarm can be resolved right after a cold launch, before the first sync.
@@ -255,7 +265,7 @@ final class AlarmKitScheduler {
             if let newKitID = await scheduleVerified(plan.alarm, schedule: plan.schedule) {
                 let old = current?.kitID
                 registrations[appID] = Registration(kitID: newKitID, fingerprint: plan.fingerprint,
-                                                    calm: plan.alarm.isBedtime)
+                                                    calm: plan.alarm.isBedtime, sound: plan.alarm.sound)
                 saveState()
                 if let old, old != newKitID, daemonIDs.contains(old) {
                     try? manager.cancel(id: old)
@@ -378,12 +388,14 @@ final class AlarmKitScheduler {
         if alarm.repeatDays.isEmpty {
             guard let fire = alarm.nextFireDate() else { return nil }
             let schedule = AlarmKit.Alarm.Schedule.fixed(fire)
-            // ":c7" = config generation 7 (adds the alarm KIND, so the bedtime
+            // ":c9" = config generation 9 (seasonal TINT on the lock-screen
+            // alert, so it re-registers when the season rolls over; c8 =
+            // per-alarm SOUND; c7 = alarm KIND, so the bedtime
             // alarm gets its calm alert copy; c6 = language tag; c5 = OS tag;
             // c4 = "Do workout" stop control that opens the challenge; c3 =
             // honest white Stop; c2 = no-snooze + re-arm). Bumping it makes the
             // next sync re-register every alarm scheduled with an older config.
-            let fingerprint = "once:\(Int(fire.timeIntervalSince1970)):c7:\(alarm.kind.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
+            let fingerprint = "once:\(Int(fire.timeIntervalSince1970)):c9:\(alarm.kind.rawValue):\(alarm.sound):\(Season.current.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
             return (schedule, fingerprint)
         } else {
             let time = AlarmKit.Alarm.Schedule.Relative.Time(hour: alarm.hour, minute: alarm.minute)
@@ -392,7 +404,7 @@ final class AlarmKitScheduler {
                 AlarmKit.Alarm.Schedule.Relative(time: time, repeats: .weekly(weekdays))
             )
             let days = alarm.repeatDays.sorted().map { String($0.rawValue) }.joined(separator: ",")
-            let fingerprint = "weekly:\(alarm.hour):\(alarm.minute):\(days):c7:\(alarm.kind.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
+            let fingerprint = "weekly:\(alarm.hour):\(alarm.minute):\(days):c9:\(alarm.kind.rawValue):\(alarm.sound):\(Season.current.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
             return (schedule, fingerprint)
         }
     }
@@ -413,6 +425,7 @@ final class AlarmKitScheduler {
             label: "\(alarm.id) (\(alarm.hour):\(String(format: "%02d", alarm.minute)))",
             schedule: alarmSchedule,
             calm: alarm.isBedtime,
+            sound: alarm.sound,
             attempts: attempts)
     }
 
@@ -424,10 +437,12 @@ final class AlarmKitScheduler {
         label: String,
         schedule alarmSchedule: AlarmKit.Alarm.Schedule,
         calm: Bool? = nil,
+        sound: String? = nil,
         attempts: Int = 3
     ) async -> UUID? {
         let configuration = configuration(stopID: appID, schedule: alarmSchedule,
-                                          calm: calm ?? isCalm(appID))
+                                          calm: calm ?? isCalm(appID),
+                                          sound: sound ?? soundID(appID))
 
         for attempt in 1...attempts {
             let kitID = UUID()   // fresh id every attempt — never collides
@@ -467,7 +482,8 @@ final class AlarmKitScheduler {
     private func configuration(
         stopID appID: UUID,
         schedule alarmSchedule: AlarmKit.Alarm.Schedule,
-        calm: Bool = false
+        calm: Bool = false,
+        sound: String? = nil
     ) -> AlarmManager.AlarmConfiguration<Metadata> {
         // The alert has exactly ONE button:
         //   • The system-REQUIRED stop control (Apple platform rule:
@@ -493,8 +509,11 @@ final class AlarmKitScheduler {
         let attributes = AlarmAttributes<Metadata>(
             presentation: AlarmPresentation(alert: alert),
             metadata: Metadata(),
+            // The system draws the lock-screen alert itself (no custom
+            // background is possible); the one thing we control is its tint,
+            // so it wears the season's accent like the rest of the app.
             tintColor: calm ? Color(red: 0.30, green: 0.24, blue: 0.66)
-                            : Color(red: 0.46, green: 0.43, blue: 0.94)
+                            : Season.current.accent
         )
 
         // `stopIntent` is the teeth: when the user taps Stop, the system stops
@@ -506,16 +525,20 @@ final class AlarmKitScheduler {
         // NOTE on ordering: this SDK's AlarmConfiguration initializer wants
         // `stopIntent` and `secondaryIntent` BEFORE `sound`.
         // NOTE on sound: AlarmKit custom sounds must be an mp3/caf in the app
-        // bundle (it does not accept .aiff; .wav is unreliable). Our shipped
-        // tones are .wav, so the system alarm sound is used here. The app's own
-        // loud per-alarm tone takes over the moment the challenge is engaged.
+        // bundle (it does not accept .aiff; .wav is unreliable). Every library
+        // sound ships as an IMA4 .caf, so the lock-screen alert plays the
+        // user's pick and loops it like any system alarm. Imported songs aren't in the bundle → system sound
+        // there; the app's own ringer plays the real file once engaged.
+        // The bundled MP3 twin, or the system alarm sound for imports
+        // (which aren't in the bundle).
+        let bundledName = AlarmSound.resolve(sound).alarmKitSoundName
         return AlarmManager.AlarmConfiguration(
             countdownDuration: nil,
             schedule: alarmSchedule,
             attributes: attributes,
             stopIntent: RearmOnStopIntent(alarmID: appID.uuidString),
             secondaryIntent: nil,
-            sound: .default
+            sound: bundledName != nil ? .named(bundledName!) : .default
         )
     }
 
@@ -676,7 +699,8 @@ final class AlarmKitScheduler {
             let config = configuration(
                 stopID: appID,
                 schedule: .fixed(base.addingTimeInterval(Double(i) * Self.chainSpacing)),
-                calm: isCalm(appID))
+                calm: isCalm(appID),
+                sound: soundID(appID))
             do {
                 _ = try await manager.schedule(id: kitID, configuration: config)
                 ids.append(kitID)
@@ -725,16 +749,20 @@ final class AlarmKitScheduler {
         let content = UNMutableNotificationContent()
         let calm = isCalm(appID)
         if calm {
-            content.title = L("Bedtime pushups still on 🌙")
+            content.title = L("Bedtime wind-down still on 🌙")
             content.body = L("A few easy reps and you're done for the day.")
         } else {
             content.title = L("Alarm still on 💪")
-            content.body = L("Your pushups aren't done. Get back in there.")
+            content.body = L("Your exercise isn't done. Get back in there.")
         }
-        // Bundled tone (< 30 s, so usable as a notification sound). Loud on
-        // an unlocked phone, which is the whole point — soft for bedtime.
-        content.sound = UNNotificationSound(named: UNNotificationSoundName(
-            calm ? AlarmSound.bedtime.fileName : AlarmSound.default.fileName))
+        // The user's sound, as a ≤ 30 s CAF in Library/Sounds (exported on
+        // first use — see NotificationSoundExporter). Loud on an unlocked
+        // phone, which is the whole point — soft for bedtime. Falls back to
+        // the bundled Classic/Dusk tone if the export isn't possible.
+        let chosen = calm ? AlarmSound.bedtime : AlarmSound.resolve(soundID(appID))
+        let soundFile = NotificationSoundExporter.notificationSoundName(for: chosen)
+            ?? (calm ? AlarmSound.bedtime.fileName : AlarmSound.default.fileName)
+        content.sound = UNNotificationSound(named: UNNotificationSoundName(soundFile))
         content.interruptionLevel = .timeSensitive
         return content
     }

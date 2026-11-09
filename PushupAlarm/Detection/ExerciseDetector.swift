@@ -1,0 +1,487 @@
+import Foundation
+import AVFoundation
+import Combine
+import CoreMedia
+import CoreMotion
+
+/// The camera side of exercise detection.
+///
+/// Owns the capture session, runs the pose model on each frame
+/// (`PoseEstimator`), watches the phone's own motion, and feeds the result to
+/// the camera-free tracker for the alarm's exercise (`ExerciseTracking` —
+/// see `ExerciseSpecs.swift` and `PushupTracker.swift`, where every rule
+/// about what counts lives). The challenge screen observes `state`.
+///
+/// The front camera is opened at its **widest field of view** so the body
+/// fits from as close as possible. Floor exercises prop the phone on its
+/// side (the detection frames are turned so the user is upright in
+/// landscape); standing exercises lean it upright (portrait frames).
+///
+/// ## Phone must be still
+/// The phone is supposed to be propped. While it moves, no frame is judged
+/// (a shaken phone makes any pose model hallucinate), and sustained handling
+/// mid-rep voids the half-finished rep. Pushups keep the strict, field-tuned
+/// bars (the phone is on the floor an arm's length away); jumping moves get
+/// looser ones, because landing next to a propped phone really does shake it.
+@MainActor
+final class ExerciseDetector: ObservableObject {
+    // MARK: - Published state
+
+    /// What the tracker says, lightly conditioned for display (the cue is
+    /// debounced so the status pill can't flicker; the hold clock is
+    /// published in tenths so the HUD doesn't redraw at camera rate).
+    @Published private(set) var state = TrackerState()
+    /// Reps, or seconds for a hold.
+    @Published private(set) var targetAmount = 10
+    @Published private(set) var isFinished = false
+    /// False while the phone itself is moving.
+    @Published private(set) var phoneSteady = true
+    /// The live capture session driving the preview; nil until the camera
+    /// starts (and after stop).
+    @Published private(set) var session: AVCaptureSession?
+    /// Camera access is denied or restricted.
+    @Published private(set) var cameraDenied = false
+
+    private(set) var exercise: Exercise = .pushup
+    private var tracker: ExerciseTracking = PushupTracker(difficulty: .standard)
+
+    /// Per-rep / hold measurements for the coach. Read once, at the end.
+    var repForms: [RepForm] { tracker.repForms }
+    var holdForm: HoldForm? { tracker.holdForm }
+
+    /// Reps done, or whole seconds held.
+    var amountDone: Int {
+        exercise.kind == .hold ? Int(tracker.state.heldSeconds) : tracker.state.count
+    }
+
+    // MARK: - Motion tuning
+
+    private struct MotionBars {
+        var rotation: Double            // rad/s
+        var acceleration: Double        // g
+        var settle: TimeInterval
+        var sustained: TimeInterval
+        var violentRotation: Double
+        var violentAcceleration: Double
+    }
+
+    /// A propped phone reads ~0; a floor knock from a heavy rep reads a
+    /// short blip; deliberate shaking is well above both for a while.
+    private var bars: MotionBars {
+        switch exercise {
+        case .pushup:
+            return MotionBars(rotation: 0.9, acceleration: 0.35, settle: 0.4, sustained: 0.8,
+                              violentRotation: 3.0, violentAcceleration: 1.0)
+        case .jumpingJack, .highKnees, .burpee:
+            // Landings travel through the floor into a leaning phone.
+            return MotionBars(rotation: 1.6, acceleration: 0.9, settle: 0.25, sustained: 1.0,
+                              violentRotation: 4.5, violentAcceleration: 2.0)
+        default:
+            return MotionBars(rotation: 1.2, acceleration: 0.5, settle: 0.35, sustained: 0.9,
+                              violentRotation: 3.5, violentAcceleration: 1.3)
+        }
+    }
+
+    // MARK: - Internal state
+
+    private var processor: FrameProcessor?
+    private var isStarting = false
+    /// The in-flight `start()` task, so `stop()` can cancel a camera start
+    /// that hasn't finished yet (e.g. a quick appear → disappear).
+    private var startTask: Task<Void, Never>?
+    private let videoQueue = DispatchQueue(label: "exercise.camera", qos: .userInitiated)
+
+    private let motion = CMMotionManager()
+    /// Uptime until which the phone counts as moving.
+    private var unsteadyUntil: TimeInterval = 0
+    /// When the current run of movement began; nil while steady.
+    private var motionSince: TimeInterval?
+    /// The current run of movement is long or violent enough to void the
+    /// half-finished rep; consumed by the tracker.
+    private var motionVoidsRep = false
+
+    /// Cue debouncing: a correction must persist before it is shown.
+    private var pendingCue: TrackerCue?
+    private var pendingCueSince: TimeInterval = 0
+    private let cuePatience: TimeInterval = 0.35
+    /// Last whole 10-second mark announced during a hold.
+    private var lastHoldTick = 0
+
+    // MARK: - Control
+
+    /// `amount` is reps, or seconds for a hold.
+    func configure(exercise: Exercise, amount: Int, difficulty: Difficulty) {
+        self.exercise = exercise
+        targetAmount = amount
+        tracker = ExerciseTrackerFactory.make(exercise, difficulty: difficulty)
+        isFinished = false
+        lastHoldTick = 0
+        state = tracker.state
+    }
+
+    func start() {
+        guard session == nil, !isStarting, !isFinished else { return }
+        #if DEBUG
+        if startSimulationIfRequested() { return }
+        #endif
+        isStarting = true
+        startMotion()
+        let focus: PoseEstimator.Focus = exercise == .pushup ? .arms : .body
+        let rotation: CGFloat = exercise.placement == .landscape ? 180 : 90
+        startTask = Task {
+            // Shows the system prompt only if it hasn't been asked yet;
+            // otherwise this just reports the standing status. A denial is
+            // respected — we surface `cameraDenied` for the UI to explain
+            // in context, and never route to Settings ourselves.
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            guard !Task.isCancelled else { return }
+            cameraDenied = !granted
+            guard granted else {
+                isStarting = false
+                return
+            }
+            let processor = FrameProcessor(focus: focus) { [weak self] frame in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.ingest(frame)
+                    }
+                }
+            }
+            self.processor = processor
+            let queue = videoQueue
+            let built = await Task.detached(priority: .userInitiated) {
+                Self.makeSession(processor: processor, queue: queue, rotation: rotation)
+            }.value
+            guard !Task.isCancelled, self.processor === processor else { return }
+            guard let built else {
+                isStarting = false
+                return
+            }
+            await Task.detached(priority: .userInitiated) {
+                built.startRunning()
+            }.value
+            guard !Task.isCancelled, self.processor === processor else {
+                // stop() ran while the camera was starting: tear down the
+                // session we just built instead of leaking a running camera.
+                Task.detached { built.stopRunning() }
+                return
+            }
+            session = built
+            isStarting = false
+        }
+    }
+
+    func stop() {
+        startTask?.cancel()
+        startTask = nil
+        motion.stopDeviceMotionUpdates()
+        if let session {
+            Task.detached { session.stopRunning() }
+        }
+        session = nil
+        processor = nil
+        isStarting = false
+        #if DEBUG
+        simulationTimer?.invalidate()
+        simulationTimer = nil
+        #endif
+    }
+
+    /// Forget all progress (e.g. when the app is backgrounded mid-alarm).
+    func reset() {
+        tracker.reset()
+        isFinished = false
+        lastHoldTick = 0
+        pendingCue = nil
+        state = tracker.state
+    }
+
+    // MARK: - Phone motion
+
+    private func startMotion() {
+        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
+        motion.deviceMotionUpdateInterval = 1.0 / 30
+        motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let data else { return }
+            let r = data.rotationRate, a = data.userAcceleration
+            let rot = (r.x * r.x + r.y * r.y + r.z * r.z).squareRoot()
+            let acc = (a.x * a.x + a.y * a.y + a.z * a.z).squareRoot()
+            MainActor.assumeIsolated {
+                self?.noteMotion(rotation: rot, acceleration: acc)
+            }
+        }
+    }
+
+    private func noteMotion(rotation: Double, acceleration: Double) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let b = bars
+        if rotation > b.rotation || acceleration > b.acceleration {
+            unsteadyUntil = now + b.settle
+            if motionSince == nil { motionSince = now }
+            // A brief bump — the prop slipping, a heavy rep knocking the
+            // floor — merely pauses judging. Only HANDLING the phone (a
+            // sustained run of movement) or an outright shake voids the rep.
+            let sustained = now - (motionSince ?? now) >= b.sustained
+            let violent = rotation > b.violentRotation || acceleration > b.violentAcceleration
+            if sustained || violent { motionVoidsRep = true }
+        } else if now >= unsteadyUntil {
+            motionSince = nil
+        }
+        let steady = now >= unsteadyUntil
+        if steady != phoneSteady { phoneSteady = steady }
+    }
+
+    // MARK: - Session construction (off-main)
+
+    private nonisolated static func makeSession(processor: FrameProcessor, queue: DispatchQueue,
+                                                rotation: CGFloat) -> AVCaptureSession? {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera,
+                                                   for: .video, position: .front),
+              let input = try? AVCaptureDeviceInput(device: device) else { return nil }
+
+        let session = AVCaptureSession()
+        session.beginConfiguration()
+
+        guard session.canAddInput(input) else { return nil }
+        session.addInput(input)
+
+        let output = AVCaptureVideoDataOutput()
+        output.alwaysDiscardsLateVideoFrames = true
+        output.videoSettings =
+            [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        output.setSampleBufferDelegate(processor, queue: queue)
+        guard session.canAddOutput(output) else { return nil }
+        session.addOutput(output)
+
+        // Widest possible view: find the largest field of view the front
+        // camera offers (≤ 1080p, 30 fps capable), then — crucially — the
+        // HIGHEST-resolution format that has it. Many formats share the same
+        // widest FOV, including tiny ones (e.g. 352×288) that look blurry
+        // blown up to full screen; picking by FOV alone can land on those.
+        let candidates = device.formats.filter { format in
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return max(dims.width, dims.height) <= 1920
+                && format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 30 }
+        }
+        let maxFOV = candidates.map(\.videoFieldOfView).max() ?? 0
+        let widest = candidates
+            .filter { $0.videoFieldOfView >= maxFOV - 0.1 }
+            .max { a, b in
+                let da = CMVideoFormatDescriptionGetDimensions(a.formatDescription)
+                let db = CMVideoFormatDescriptionGetDimensions(b.formatDescription)
+                return Int(da.width) * Int(da.height) < Int(db.width) * Int(db.height)
+            }
+        if let widest {
+            session.sessionPreset = .inputPriority
+            do {
+                try device.lockForConfiguration()
+                device.activeFormat = widest
+                // 24 fps is plenty: positions are debounced over 2–3 frames
+                // and every frame runs a Core ML pass.
+                device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 24)
+                device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 24)
+                device.videoZoomFactor = device.minAvailableVideoZoomFactor
+                device.unlockForConfiguration()
+            } catch {
+                session.sessionPreset = .hd1280x720
+            }
+        } else {
+            session.sessionPreset = .hd1280x720
+        }
+
+        // Rotate the DETECTION buffers so the pose model sees the user
+        // upright, with normalized coordinates y-up relative to the user.
+        // ONLY this video-data connection is rotated; the on-screen preview
+        // is a separate connection and is left completely alone.
+        //
+        // Landscape (phone on its side, top to the LEFT): 180°, NOT 0° —
+        // the FRONT camera needs the opposite landscape rotation from the
+        // back camera (the classic "selfie video comes out upside down in
+        // landscape" gotcha). Portrait (phone upright): 90°.
+        if let connection = output.connection(with: .video),
+           connection.isVideoRotationAngleSupported(rotation) {
+            connection.videoRotationAngle = rotation
+        }
+
+        session.commitConfiguration()
+        return session
+    }
+
+    // MARK: - Per-frame (main actor)
+
+    private func ingest(_ frame: PoseFrame) {
+        guard !isFinished else { return }
+        let steady = ProcessInfo.processInfo.systemUptime >= unsteadyUntil
+        let events = tracker.ingest(frame, phoneSteady: steady, voidRep: motionVoidsRep)
+        // The void is consumed once it has thrown the rep away, and expires
+        // as soon as the phone is still again.
+        if steady || events.contains(.lost) { motionVoidsRep = false }
+
+        for event in events { react(to: event) }
+        publish(tracker.state, at: frame.time)
+
+        let done = exercise.kind == .hold
+            ? tracker.state.heldSeconds >= Double(targetAmount)
+            : tracker.state.count >= targetAmount
+        if done {
+            isFinished = true
+            stop()
+        }
+    }
+
+    /// The little sounds that tell a user two metres from the screen what
+    /// just registered.
+    private func react(to event: TrackerEvent) {
+        switch event {
+        case .started:
+            // Locked in. (Pushups stay silent here, as they always have:
+            // the silhouette flipping is the cue at arm's length.)
+            if exercise != .pushup { RepSounds.shared.bottom() }
+        case .half:
+            // The far end of a slow rep: "that counted, now come back".
+            switch exercise {
+            case .pushup, .squat, .lunge, .situp, .burpee: RepSounds.shared.bottom()
+            default: break
+            }
+        case .rep:
+            RepSounds.shared.rep()
+        case .holdBegan:
+            RepSounds.shared.bottom()
+        case .holdPaused, .lost:
+            break
+        }
+    }
+
+    private func publish(_ raw: TrackerState, at time: TimeInterval) {
+        var shown = raw
+        // The hold clock: tenths are plenty for the ring; a tick every 10 s.
+        shown.heldSeconds = (raw.heldSeconds * 10).rounded(.down) / 10
+        if exercise.kind == .hold {
+            let mark = Int(raw.heldSeconds) / 10
+            if mark > lastHoldTick, raw.heldSeconds < Double(targetAmount) {
+                lastHoldTick = mark
+                RepSounds.shared.rep()
+            }
+        }
+        // Good news shows at once; a correction has to persist, so a single
+        // unreadable frame can't flash "step back" at someone mid-rep.
+        let good: Set<TrackerCue> = [.go, .holdStart]
+        if raw.cue == state.cue || good.contains(raw.cue) {
+            pendingCue = nil
+        } else {
+            if pendingCue != raw.cue {
+                pendingCue = raw.cue
+                pendingCueSince = time
+            }
+            if time - pendingCueSince < cuePatience, time >= pendingCueSince {
+                shown.cue = state.cue
+            } else {
+                pendingCue = nil
+            }
+        }
+        if shown != state { state = shown }
+    }
+
+    // MARK: - Pose simulator (DEBUG)
+
+    #if DEBUG
+    private var simulationTimer: Timer?
+
+    /// The iOS Simulator has no camera. In DEBUG builds the challenge can be
+    /// driven by a synthetic person instead (`PoseSynth`), so the whole
+    /// alarm → challenge → celebration → coach flow is testable there:
+    ///
+    ///     -simulatePose good     honest reps until the target is met
+    ///     -simulatePose sloppy   reps with a flaw the coach should catch
+    ///     -simulatePose idle     in position, never moving
+    ///
+    /// On the Simulator `good` is the default; on a device this only runs
+    /// when the launch argument is given.
+    private func startSimulationIfRequested() -> Bool {
+        var mode = UserDefaults.standard.string(forKey: "simulatePose")
+        #if targetEnvironment(simulator)
+        if mode == nil { mode = "good" }
+        #endif
+        guard let mode, mode != "off", simulationTimer == nil else { return mode != nil && mode != "off" }
+
+        let person = PoseSynth.person(for: exercise)
+        let camera = PoseSynth.camera(for: exercise, person: person)
+        let clip: SynthClip
+        let sloppy = mode == "sloppy"
+        if mode == "idle" {
+            var c = SynthClip()
+            c.hold(PoseSynth.rest(exercise, person), 600)
+            clip = c
+        } else if exercise.kind == .hold {
+            let total = Double(min(targetAmount, 120))
+            clip = PoseSynth.plankSession(person: person,
+                                          holds: [total * 0.55, total * 0.35, total * 0.4],
+                                          rest: 2.0, sag: sloppy ? -0.09 : 0)
+        } else {
+            let count = min(targetAmount, 30) + 2
+            let fast = exercise == .jumpingJack || exercise == .highKnees
+            let depth: Double
+            switch (exercise, sloppy) {
+            case (.pushup, false): depth = 0.8
+            case (.pushup, true):  depth = 0.8
+            case (.squat, true), (.lunge, true): depth = 0.62
+            case (.highKnees, true): depth = 0.72
+            case (.jumpingJack, true): depth = 0.74
+            case (.situp, true): depth = 0.74
+            default: depth = 1.0
+            }
+            let rep = fast
+                ? SynthRep(depth: depth, down: 0.3, up: 0.3, pauseFar: 0.05, pauseNear: 0.08)
+                : SynthRep(depth: depth, down: sloppy && exercise == .pushup ? 0.22 : 0.8,
+                           up: 0.6, pauseFar: 0.15, pauseNear: 0.3)
+            clip = PoseSynth.session(exercise, person: person, reps: Array(repeating: rep, count: count))
+        }
+        let frames = clip.frames(camera: camera, noise: .typical, fps: 24, seed: 42, startTime: 0)
+        guard !frames.isEmpty else { return false }
+        let began = ProcessInfo.processInfo.systemUptime
+        var index = 0
+        simulationTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, !self.isFinished else { timer.invalidate(); return }
+                let elapsed = ProcessInfo.processInfo.systemUptime - began
+                // Catch up if the timer fell behind, one frame at a time.
+                while index < frames.count, frames[index].time <= elapsed {
+                    self.ingest(frames[index])
+                    index += 1
+                    if self.isFinished { break }
+                }
+                if index >= frames.count { timer.invalidate() }
+            }
+        }
+        return true
+    }
+    #endif
+}
+
+// MARK: - Frame processor (video queue)
+
+/// Runs the pose model on each camera frame on the video queue and hands the
+/// keypoints back; the detector hops them to the main actor.
+private final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
+                                    @unchecked Sendable {
+    private let estimator: PoseEstimator
+    private let onFrame: (PoseFrame) -> Void
+
+    init(focus: PoseEstimator.Focus, onFrame: @escaping (PoseFrame) -> Void) {
+        estimator = PoseEstimator(focus: focus)
+        self.onFrame = onFrame
+    }
+
+    func captureOutput(_ output: AVCaptureOutput,
+                       didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        // Core ML + Vision autorelease buffers on EVERY frame; this
+        // background video queue never drains them on its own, so at 24 fps
+        // they pile up until iOS kills the app. Drain them per frame.
+        autoreleasepool {
+            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+            onFrame(estimator.estimate(pixelBuffer, time: time))
+        }
+    }
+}

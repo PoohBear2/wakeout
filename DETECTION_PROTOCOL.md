@@ -1,3 +1,77 @@
+# v5 — eight exercises, camera-free trackers, tests (Nov 2026)
+
+Wakeout is an exercise alarm now, not a pushup alarm. Detection was split in
+two so every rule about what counts can be tested without a camera:
+
+- **Camera side** — `ExerciseDetector` (capture session, phone-motion gate)
+  and `PoseEstimator` (MoveNet Thunder + person crop, now steering on the arms
+  for pushups and on the whole body for everything else). Output: a
+  `PoseFrame` of 17 keypoints.
+- **Trackers** — pure Swift, fed `PoseFrame`s: `PushupTracker` (the v4.5
+  machine below, lifted out unchanged), `RepTracker` + one `RepSpec` per rep
+  exercise, `HoldTracker` + `PlankSpec`. See `ExerciseSpecs.swift`.
+
+| Exercise | Phone | Judged by (all relative to the user's own setup pose) |
+|---|---|---|
+| Push-ups | on its side, head-on | elbow angle — v4.5, below |
+| Squats | upright | hip drop toward knee height (0 standing … 1 thighs parallel); 0.40 / 0.55 / 0.78 by tier |
+| Lunges | upright | hip drop 0.30 / 0.45 / 0.62 **and** one knee clearly lower than the other |
+| Jumping jacks | upright, face-on | hands above the shoulders **and** feet apart, both measured from the stance at setup |
+| High knees | upright | each knee's rise toward hip height (0.35 / 0.55 / 0.78); counts per knee drive |
+| Burpees | upright | shoulders down to the floor (0.42 / 0.48 / 0.70 of standing height) then standing tall |
+| Sit-ups | on its side, side-on | torso angle above the floor: up ≥ 45° / 58° / 70°, back down ≤ 36° / 31° / 25° |
+| Plank | on its side, side-on | body level, propped on the arms, shoulder–hip–heel angle ≥ 143° / 150° / 157°. **Seconds accumulate across breaks** — dropping pauses the clock, it never resets |
+
+Shared rules: a setup pose held 0.7 s locks in (calibrating size, floor line,
+stance); only the two ends of a rep are judged; unreadable frames are skipped,
+never punished; 4 s without the body restarts setup and keeps earned reps.
+
+Robustness layers added for all exercises (and now in front of the pushup
+features too):
+
+1. **Keypoint stabilizer** — a joint is believed only when two recent
+   sightings agree (median of three); a lone hallucinated frame is outvoted,
+   and a joint coasts through ≤ 0.2 s of low confidence.
+2. **Impossible-jump rejection** — a reading that changes faster than a body
+   can move (per-exercise rate) is skipped unless it persists.
+3. **Standing-body plausibility** — real footage showed MoveNet reading a
+   head-on pushup as a squashed "standing" person (shoulders wider than the
+   torso is tall, shins a quarter of the thighs), which counted as squats /
+   lunges / burpees. Setup now requires standing proportions.
+4. **Walk-away guards** — walking toward or away from the phone changes every
+   image height; the feet moving up the picture or the shoulders shrinking
+   voids the endpoint.
+
+## Tests
+
+- `Tests/DetectionTests/run.sh [sweep]` — a synthetic person (`PoseSynth`: a
+  3-D figure through a pinhole camera, with jitter, dropouts and hallucinated
+  joints) performs every exercise. 220 checks: honest reps at every tier
+  across random heights / distances / phone heights, heavy-noise runs,
+  half-hearted reps, 25 s of doing nothing, 20+ named cheats (air pushups,
+  bowing, arms-only jacks, lying flat for a plank, walking away…), plank
+  accumulation across breaks, walk-away-and-return, phone handling, hidden
+  joints, the coach's tips, and decoding of pre-v5 stored data.
+- `Tests/VideoCheck/run.sh <video> <exercise> [tier] [expected]` — the REAL
+  model on a video file. `PushupAlarm/Media/onboarding-demo.mp4` (12 real
+  pushups) must read 12 for `pushup` at every tier and 0 for every other
+  exercise.
+- `-simulatePose good|sloppy|idle` (DEBUG) drives the challenge screen with
+  the synthetic person — the default in the iOS Simulator, which has no
+  camera. See `DebugHooks.swift` for the other launch arguments.
+
+Not verified here: real bodies doing the seven new exercises. The thresholds
+come from geometry and the simulation; they need a pass on a device.
+
+## Coach (form feedback)
+
+`FormCoach` gives ONE tip per session and only when a median over the set
+says so. Retired: left/right-arm asymmetry (not measurable honestly from a
+head-on camera). Tempo is the time spent travelling between 15 % and 85 % of
+the rep's own range, so a pause at either end doesn't read as slow or fast.
+
+---
+
 # v4.5 hands on the floor (Oct 2026)
 
 Field report: "air pushups" — hands held up off the floor, arms bending —

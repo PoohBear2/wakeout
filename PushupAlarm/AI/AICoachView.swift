@@ -140,34 +140,190 @@ private let coachEdgeGradient = LinearGradient(
     colors: [CoachTheme.cyan.opacity(0.45), CoachTheme.violet.opacity(0.15)],
     startPoint: .topLeading, endPoint: .bottomTrailing)
 
-/// AI Coach — ask the on-device model anything (fitness or otherwise).
-/// Shows a friendly fallback when Apple Intelligence isn't available.
-struct AICoachView: View {
-    @Environment(\.dismiss) private var dismiss
+/// The Coach tab: what the camera saw in your workouts, said plainly.
+///
+/// Top to bottom: the latest review of each exercise you've done (grade,
+/// the one thing to fix, what went well, the rep-by-rep strip), your recent
+/// sessions, and a chat with the on-device coach for anything else.
+///
+/// The first few reviews are free; after that a free user sees that a new
+/// review is ready and can unlock it — the card says so itself, there is no
+/// banner and no popup.
+struct CoachView: View {
+    @EnvironmentObject private var stats: StatsStore
+    @EnvironmentObject private var storeManager: StoreManager
+    @EnvironmentObject private var router: AppRouter
+
+    private var reports: [FormReport] { stats.latestReportPerExercise }
+
+    /// A review's correction is free if the review is among the first
+    /// `freeCoachReports` ever. Praise is never locked — there is nothing
+    /// to hold back.
+    private func isLocked(_ report: FormReport) -> Bool {
+        guard !storeManager.hasProFeatures, !report.tip.isPraise else { return false }
+        let index = stats.formReports.firstIndex(of: report) ?? 0
+        return index >= StoreManager.freeCoachReports
+    }
+
+    /// The cards to show in full size. Pro: the latest review of every
+    /// exercise. Free: the same, except that locked reviews collapse into
+    /// the history list — apart from the newest one, which keeps its card
+    /// (and the one unlock on the page). One ask, not a wall of them.
+    private var cards: [FormReport] {
+        var keptLocked = false
+        return reports.filter { report in
+            guard isLocked(report) else { return true }
+            if keptLocked { return false }
+            keptLocked = true
+            return true
+        }
+    }
 
     var body: some View {
         NavigationStack {
-            Group {
-                if #available(iOS 26.0, *), Intelligence.isAvailable {
-                    CoachChatView()
-                } else {
-                    unavailable
+            ScrollView {
+                VStack(spacing: 16) {
+                    header
+                    if reports.isEmpty {
+                        emptyState
+                    } else {
+                        ForEach(cards) { report in
+                            CoachReportCard(report: report, locked: isLocked(report)) {
+                                router.paywall = .coach
+                            }
+                        }
+                        if stats.formReports.count > cards.count {
+                            history
+                        }
+                    }
+                    askCard
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
             }
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                // The orb IS the title.
-                ToolbarItem(placement: .principal) {
-                    EnergyOrbView(size: 26)
-                        .frame(width: 40, height: 40)
-                        .accessibilityLabel(L("AI Coach"))
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Done")) { dismiss() }
+            .background(AppBackdrop(tint: CoachTheme.cyan))
+            .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 14) {
+            TabTitle(title: L("Coach"), subtitle: subtitle)
+            EnergyOrbView(size: 44)
+                .frame(width: 66, height: 66)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    /// Quietly says how many free reviews are still to come — the only
+    /// mention of the free allowance anywhere, and only while it applies.
+    private var subtitle: String {
+        if !storeManager.hasProFeatures {
+            let left = storeManager.freeCoachReportsLeft(reportsOnRecord: stats.formReports.count)
+            if left == 1 { return L("Your next review is on the house.") }
+            if left > 1 { return L("Your next %d reviews are on the house.", left) }
+        }
+        return L("One clear tip after every workout.")
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Text("🎯").font(.system(size: 50))
+            Text(L("No reviews yet"))
+                .font(.title3.weight(.heavy))
+            Text(L("Finish a workout and your coach tells you the one thing to fix, and what you nailed."))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button { router.startPractice(.pushup, store: storeManager) } label: {
+                Text(L("Try push-ups now"))
+            }
+            .buttonStyle(BubbleButtonStyle(compact: true))
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .bubbleCard(cornerRadius: 28, padding: 24)
+    }
+
+    /// The last few sessions, one line each (newest first).
+    private var history: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            BubbleHeader(emoji: "🗓️", title: L("Recent sessions"))
+            ForEach(Array(stats.formReports.suffix(8).reversed())) { report in
+                HStack(spacing: 10) {
+                    ExerciseBadge(exercise: report.exercise, size: 30, animated: false)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(report.exercise.title)
+                            .font(.subheadline.weight(.bold))
+                        Text(report.amountText + " · " + CoachReportCard.relative(report.date))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let score = report.score {
+                        Text(report.grade)
+                            .font(.caption.weight(.heavy))
+                            .foregroundStyle(CoachReportCard.scoreTint(score))
+                    }
                 }
             }
         }
+        .bubbleCard()
+    }
+
+    /// Chat with the on-device coach — free, private, and optional.
+    private var askCard: some View {
+        NavigationLink {
+            CoachChatScreen()
+        } label: {
+            HStack(spacing: 12) {
+                EmojiIcon(emoji: "💬", tint: CoachTheme.cyan)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Ask your coach"))
+                        .font(.body.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Text(L("Form, routines, motivation. Runs on your phone."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .bubbleCard(cornerRadius: 22, padding: 14)
+            .contentShape(RoundedRectangle(cornerRadius: 22))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The chat, pushed from the Coach tab. Shows a friendly fallback when
+/// Apple Intelligence isn't available.
+struct CoachChatScreen: View {
+    @EnvironmentObject private var stats: StatsStore
+
+    var body: some View {
+        Group {
+            if #available(iOS 26.0, *), Intelligence.isAvailable {
+                CoachChatView(context: Self.context(from: stats))
+            } else {
+                unavailable
+            }
+        }
+        .navigationTitle(L("Ask your coach"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+    }
+
+    /// What the coach knows about the user's recent training, so "how do I
+    /// fix my squat?" gets an answer about THEIR squat.
+    static func context(from stats: StatsStore) -> String {
+        let lines = stats.latestReportPerExercise.prefix(5).map { report in
+            "\(report.exercise.rawValue): \(report.amountText), score \(report.score ?? 0)/100, note: \(report.tip.rawValue)"
+        }
+        return lines.isEmpty ? "" : "The user's most recent sessions — " + lines.joined(separator: "; ") + "."
     }
 
     private var unavailable: some View {
@@ -177,11 +333,15 @@ struct AICoachView: View {
                 EnergyOrbView(size: 64)
                     .saturation(0.35)
                     .opacity(0.8)
-                Text(L("AI Coach isn't available"))
+                Text(L("Chat isn't available on this iPhone"))
                     .font(.headline)
                 Text(Intelligence.unavailableReason)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 36)
+                Text(L("Your workout reviews still work: they come from the camera, not from chat."))
+                    .font(.subheadline.weight(.semibold))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 36)
             }
@@ -194,7 +354,11 @@ struct AICoachView: View {
 
 @available(iOS 26.0, *)
 private struct CoachChatView: View {
-    @StateObject private var model = CoachModel()
+    @StateObject private var model: CoachModel
+
+    init(context: String) {
+        _model = StateObject(wrappedValue: CoachModel(context: context))
+    }
 
     var body: some View {
         ZStack {
@@ -350,14 +514,18 @@ final class CoachModel: ObservableObject {
     /// when it came back in the wrong language, run through the translation
     /// filter (`Intelligence.translate`) before display.
     private var sessionLanguage = AppLanguage.current
-    private lazy var session: LanguageModelSession = Self.makeSession(for: sessionLanguage)
+    private lazy var session: LanguageModelSession = Self.makeSession(for: sessionLanguage, context: context)
 
-    private static func makeSession(for language: AppLanguage) -> LanguageModelSession {
+    private static func makeSession(for language: AppLanguage, context: String) -> LanguageModelSession {
         let instructions = """
-        You are a friendly, encouraging fitness and wellness coach inside a \
-        pushup-alarm app. Help with workouts, form, motivation, habits, and \
-        general questions, in a warm, upbeat, concise tone. You are not a doctor \
-        or dietitian — for medical concerns, gently suggest seeing a professional.
+        You are a friendly, encouraging fitness and wellness coach inside \
+        Wakeout, an alarm app that makes people do an exercise (push-ups, \
+        squats, jumping jacks, planks, sit-ups, lunges, high knees, burpees) \
+        to turn the alarm off. Help with workouts, form, motivation, habits, \
+        and general questions, in a warm, upbeat, concise tone. Give \
+        concrete, safe, widely accepted advice; never invent measurements. \
+        You are not a doctor or dietitian — for pain, injury or medical \
+        concerns, gently suggest seeing a professional. \(context)
         The user may write in any language; read and understand their message in \
         whatever language it arrives in, but ALWAYS write your reply in \
         \(language.promptName), and only \(language.promptName).
@@ -365,6 +533,14 @@ final class CoachModel: ObservableObject {
         return LanguageModelSession(instructions: instructions)
     }
     #endif
+
+    /// A line about the user's recent sessions, folded into the system
+    /// prompt (see `CoachChatScreen.context`).
+    private let context: String
+
+    init(context: String = "") {
+        self.context = context
+    }
 
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -378,7 +554,7 @@ final class CoachModel: ObservableObject {
         // the new reply language.
         if AppLanguage.current != sessionLanguage {
             sessionLanguage = AppLanguage.current
-            session = Self.makeSession(for: sessionLanguage)
+            session = Self.makeSession(for: sessionLanguage, context: context)
         }
         #endif
 

@@ -15,10 +15,10 @@ struct RingingView: View {
             if let info = engine.completion {
                 CelebrationView(info: info) { engine.finishCelebration() }
             } else {
-                PushupChallengeView(
-                    targetReps: alarm.pushupCount,
-                    difficulty: alarm.difficulty,
+                ExerciseChallengeView(
                     exercise: alarm.exercise,
+                    targetAmount: alarm.amount,
+                    difficulty: alarm.difficulty,
                     showsClose: false,
                     onFinished: { engine.completeChallenge(for: alarm) },
                     onFormReport: { engine.recordFormReport($0) },
@@ -29,7 +29,8 @@ struct RingingView: View {
                     // vibration pulse) going for the whole challenge — this
                     // is just the immediate first assertion when the cover lands.
                     RingtonePlayer.shared.startRinging(fileName: AlarmSound.resolve(alarm.sound).fileName,
-                                                       calm: alarm.isBedtime)
+                                                       calm: alarm.isBedtime,
+                                                       fadeIn: TimeInterval(alarm.gentleWakeSeconds))
                     if !alarm.isBedtime { vibrate() }
                 }
             }

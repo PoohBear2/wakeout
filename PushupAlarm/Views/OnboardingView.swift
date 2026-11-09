@@ -2,24 +2,20 @@ import SwiftUI
 import AVFoundation
 import UserNotifications
 
-/// First-launch onboarding (Milestone 7; quiz + plan + in-flow paywall in
-/// Milestone 14; condensed Oct 2026).
+/// First-launch onboarding.
 ///
-/// Seven screens, no more: real-footage DEMO (the strongest thing we have,
-/// so it goes first) → ONE concept page (loud alarm, pushups are the off
-/// switch, the camera counts) → 3-question quiz (wake time, snooze habit,
-/// goal) → "building your plan" → ONE permissions page that asks for
-/// alarms, camera and notifications back to back → the PAYWALL, as a
-/// sheet, the very last thing before the app.
+/// Real-footage DEMO (a real alarm being beaten with push-ups — the
+/// strongest thing we have, so it goes first) → the CATALOG page ("or pick
+/// your move": every exercise looping) → 3-question quiz (wake time, snooze
+/// habit, goal) → "building your plan" → ONE permissions page that asks for
+/// alarms, camera and notifications back to back → the PAYWALL, as a sheet,
+/// the very last thing before the app.
 ///
-/// The paywall is the closing screen on purpose: the launch discount
-/// ("lock in 40% off", $29.99 struck out, ends <date>) is the last thing
-/// a new user sees, with everything set up behind it so "Unlock Yearly"
-/// is the only step left. It carries an explicit "try my free alarms
-/// first" button, so the deal (the first alarms are free, Pro after) is
-/// stated and declined in one measured tap rather than on a page of its
-/// own. Quiz answers pre-fill the first alarm (`SetAlarmView`). A
-/// persisted "seen" flag makes it show once.
+/// Nothing in here counts free alarms or free anything: Basic is simply
+/// free, and the closing paywall offers Pro with an explicit "Continue with
+/// Basic (free)" button, so declining is one honest tap. Quiz answers
+/// pre-fill the first alarm (`SetAlarmView`). A persisted "seen" flag makes
+/// it show once.
 struct OnboardingView: View {
     /// Called when onboarding finishes (permissions handled).
     var onDone: () -> Void
@@ -35,7 +31,12 @@ struct OnboardingView: View {
     @EnvironmentObject private var config: RemoteConfig
     @AppStorage(AppSettings.onboardingPaywallShown) private var onboardingPaywallShown = false
 
+    #if DEBUG
+    /// `-debugOnboardingPage N` opens onboarding on page N (screenshots).
+    @State private var page = UserDefaults.standard.integer(forKey: "debugOnboardingPage")
+    #else
     @State private var page = Page.demo.rawValue
+    #endif
     /// Debounces the Continue button while a system prompt is up.
     @State private var requesting = false
     /// The closing paywall (after the permissions, before the app).
@@ -50,7 +51,9 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            AppBackdrop()
+            // Onboarding wears the season too (snow in December, bats in
+            // October) — first impressions.
+            SeasonalBackdrop()
             content
         }
     }
@@ -62,11 +65,7 @@ struct OnboardingView: View {
                 OnboardingDemoPage(active: page == demoPage)
                     .tag(Page.demo.rawValue)
 
-                OnboardingPage(
-                    systemImage: "alarm.waves.left.and.right.fill",
-                    title: L("An alarm you can’t ignore"),
-                    message: L("It rings loud — even on silent or in a Sleep Focus — and nothing silences it but your pushups. The camera counts them, so you’re actually up and moving. No snooze. No mute.")
-                ).tag(Page.concept.rawValue)
+                OnboardingCatalogPage().tag(Page.concept.rawValue)
 
                 if config.onboardingQuizEnabled {
                     QuizWakeTimePage(wake: $wake).tag(Page.quizWake.rawValue)
@@ -167,42 +166,42 @@ struct OnboardingView: View {
     }
 }
 
-// MARK: - Static pages
+// MARK: - Catalog page
 
-private struct OnboardingPage: View {
-    var systemImage: String? = nil
-    /// Big emoji shown instead of a symbol — used by the permission pages.
-    var emoji: String? = nil
-    let title: String
-    let message: String
+/// "Or pick your move": the whole catalog, looping, on one screen — the
+/// promise that this is an EXERCISE alarm, not a push-up alarm.
+private struct OnboardingCatalogPage: View {
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
 
     var body: some View {
-        VStack(spacing: 26) {
+        VStack(spacing: 22) {
             Spacer()
-            Group {
-                if let emoji {
-                    Text(emoji)
-                        .font(.system(size: 66))
-                } else if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 66, weight: .light))
-                        .foregroundStyle(Theme.gradient)
-                }
-            }
-            .padding(34)
-            .glassCard(cornerRadius: 36)
-            .shadow(color: Theme.indigo.opacity(0.20), radius: 18, y: 8)
-            Text(title)
+            Text(L("Not a push-up person? Pick your move."))
                 .font(.largeTitle.weight(.bold))
                 .tracking(-0.5)
                 .multilineTextAlignment(.center)
-            if !message.isEmpty {
-                Text(message)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 20)
+            LazyVGrid(columns: columns, spacing: 14) {
+                ForEach(Exercise.allCases) { exercise in
+                    VStack(spacing: 6) {
+                        ExerciseBadge(exercise: exercise, size: 66)
+                        Text(exercise.title)
+                            .font(.caption2.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                    }
+                }
             }
+            .padding(18)
+            .frame(maxWidth: 380)
+            .glassCard(cornerRadius: 28)
+            .shadow(color: Theme.indigo.opacity(0.20), radius: 18, y: 8)
+            Text(L("The camera counts every rep and coaches your form. No snooze, no fake-outs."))
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
             Spacer()
             Spacer()
         }
@@ -223,22 +222,14 @@ private struct OnboardingPermissionsPage: View {
                 .tracking(-0.5)
                 .multilineTextAlignment(.center)
             VStack(alignment: .leading, spacing: 18) {
-                PermissionRow(emoji: "⏰", title: L("Alarms"),
-                              detail: L("Rings your alarm even when the app is closed."))
-                PermissionRow(emoji: "📷", title: L("Camera"),
-                              detail: L("Counts your pushups to turn the alarm off. Nothing is recorded — everything stays on your phone."))
-                PermissionRow(emoji: "🔔", title: L("Notifications"),
-                              detail: L("Motivational messages and more reliable ringing."))
+                PermissionRow(emoji: "⏰", title: L("Alarms"))
+                PermissionRow(emoji: "📷", title: L("Camera"))
+                PermissionRow(emoji: "🔔", title: L("Notifications"))
             }
             .padding(22)
             .frame(maxWidth: 360)
             .glassCard(cornerRadius: 24)
             .shadow(color: Theme.indigo.opacity(0.20), radius: 18, y: 8)
-            Text(L("You’ll see one system prompt for each. You can change any of them later in Settings."))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
             Spacer()
             Spacer()
         }
@@ -249,15 +240,11 @@ private struct OnboardingPermissionsPage: View {
 private struct PermissionRow: View {
     let emoji: String
     let title: String
-    let detail: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(spacing: 14) {
             Text(emoji).font(.system(size: 30))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-            }
+            Text(title).font(.title3.weight(.semibold))
         }
     }
 }

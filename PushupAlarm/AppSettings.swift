@@ -29,6 +29,8 @@ enum AppSettings {
     static let bedtimeMinute   = "settings.bedtimeMinute"
     /// Reps the bedtime alarm asks for (kept small — it's a wind-down).
     static let bedtimeReps     = "settings.bedtimeReps"
+    /// Which exercise the bedtime alarm asks for (raw `Exercise`).
+    static let bedtimeExercise = "settings.bedtimeExercise"
     static let streakNudgeEnabled = "settings.streakNudgeEnabled"
 
     /// Has the user completed first-launch onboarding? (`UserDefaults.standard`)
@@ -56,6 +58,7 @@ enum AppSettings {
             bedtimeHour: 22,
             bedtimeMinute: 30,
             bedtimeReps: 5,
+            bedtimeExercise: Exercise.pushup.rawValue,
             streakNudgeEnabled: true,
         ])
     }

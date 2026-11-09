@@ -1,55 +1,4 @@
 import Foundation
-import CoreGraphics
-
-/// Difficulty presets for the challenge.
-enum Difficulty: String, Codable, CaseIterable, Identifiable {
-    case beginner   // easier / shallower
-    case standard
-    case advanced   // stricter + more reps
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .beginner: return L("Beginner")
-        case .standard: return L("Standard")
-        case .advanced: return L("Advanced")
-        }
-    }
-
-    /// Suggested default number of reps for this tier.
-    var defaultReps: Int {
-        switch self {
-        case .beginner: return 5
-        case .standard: return 10
-        case .advanced: return 20
-        }
-    }
-
-    /// Elbow-angle endpoints the detector judges reps by (degrees, mean of
-    /// both arms). TOP must be reached at or above `top`; BOTTOM at or below
-    /// `bottom`. A true lockout is ~170–180°, a true pushup bottom ~90°.
-    ///   • Beginner — shallow is fine: arms "mostly straight", chest a
-    ///     little way down.
-    ///   • Standard — the v4 defaults the detector shipped with.
-    ///   • Advanced — near-lockout at the top and a deep bottom.
-    var thresholds: (top: CGFloat, bottom: CGFloat) {
-        switch self {
-        case .beginner: return (135, 122)
-        case .standard: return (140, 118)
-        case .advanced: return (150, 105)
-        }
-    }
-
-    /// One-line description of what the tier demands, for the editor.
-    var detail: String {
-        switch self {
-        case .beginner: return L("5 reps · shallow reps count")
-        case .standard: return L("10 reps · half-depth pushups")
-        case .advanced: return L("20 reps · full lockout, deep bottom")
-        }
-    }
-}
 
 /// A day of the week an alarm can repeat on.
 ///
@@ -65,6 +14,13 @@ enum Weekday: Int, Codable, CaseIterable, Identifiable, Comparable {
     /// raw values (1 = Sunday).
     var shortLabel: String {
         Self.formatter(for: AppLanguage.current).shortWeekdaySymbols[rawValue - 1]
+    }
+
+    /// One-character weekday ("S" / "日" / "र"), for the day dots on the
+    /// alarm card. Locale-correct, unlike taking the first letter of
+    /// `shortLabel`.
+    var veryShortLabel: String {
+        Self.formatter(for: AppLanguage.current).veryShortWeekdaySymbols[rawValue - 1]
     }
 
     /// One formatter per language, built on first use. Keyed on the language
@@ -115,7 +71,9 @@ struct Alarm: Identifiable, Codable, Equatable {
     /// Days this alarm repeats. Empty == fires once at the next occurrence.
     var repeatDays: Set<Weekday> = []
 
-    /// How many reps are required to dismiss this alarm.
+    /// How much of the exercise dismisses this alarm: reps, or seconds for
+    /// a hold. (Named for the pushup-only days; the stored key is kept so
+    /// existing alarms load unchanged. New code reads `amount`.)
     var pushupCount: Int
 
     /// Difficulty tier for the challenge.
@@ -126,6 +84,27 @@ struct Alarm: Identifiable, Codable, Equatable {
 
     /// Sound identifier.
     var sound: String = "default"
+
+    /// Optional name shown on the alarm card ("🐥 Wake up early"). Empty = none.
+    var label: String = ""
+
+    /// Gentle wake-up: the in-app ring fades in from quiet to full over this
+    /// many seconds. 0 = off (full volume from the first beat).
+    var gentleWakeSeconds: Int = 0
+
+    /// Surprise me: a different exercise is picked every time the alarm
+    /// rings (at the alarm's difficulty, with that exercise's usual amount).
+    var surprise: Bool = false
+
+    /// Wake-up check: this many minutes after the challenge is done the app
+    /// asks "Still up?". No answer in time and the alarm rings again.
+    /// 0 = off.
+    var wakeCheckMinutes: Int = 0
+
+    /// A quick alarm ("wake me in 20 minutes"): a throwaway one-off that
+    /// doesn't count toward the free tier's alarm slot and deletes itself
+    /// once it has rung.
+    var isQuick: Bool = false
 
     /// Whether the alarm is active / scheduled.
     var isEnabled: Bool = true
@@ -144,7 +123,7 @@ struct Alarm: Identifiable, Codable, Equatable {
         self.minute = minute
         self.repeatDays = repeatDays
         self.difficulty = difficulty
-        self.pushupCount = pushupCount ?? difficulty.defaultReps
+        self.pushupCount = pushupCount ?? exercise.defaultAmount(for: difficulty)
         self.exercise = exercise
         self.sound = sound
         self.isEnabled = isEnabled
@@ -154,7 +133,7 @@ struct Alarm: Identifiable, Codable, Equatable {
     // (they default to pushups) — otherwise decoding old data would throw and
     // wipe the user's alarms.
     private enum CodingKeys: String, CodingKey {
-        case id, hour, minute, repeatDays, pushupCount, difficulty, exercise, sound, isEnabled, kind
+        case id, hour, minute, repeatDays, pushupCount, difficulty, exercise, sound, isEnabled, kind, label, gentleWakeSeconds, surprise, wakeCheckMinutes, isQuick
     }
 
     init(from decoder: Decoder) throws {
@@ -169,9 +148,40 @@ struct Alarm: Identifiable, Codable, Equatable {
         sound = try c.decodeIfPresent(String.self, forKey: .sound) ?? "default"
         isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
         kind = try c.decodeIfPresent(AlarmKind.self, forKey: .kind) ?? .wake
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        gentleWakeSeconds = try c.decodeIfPresent(Int.self, forKey: .gentleWakeSeconds) ?? 0
+        surprise = try c.decodeIfPresent(Bool.self, forKey: .surprise) ?? false
+        wakeCheckMinutes = try c.decodeIfPresent(Int.self, forKey: .wakeCheckMinutes) ?? 0
+        isQuick = try c.decodeIfPresent(Bool.self, forKey: .isQuick) ?? false
     }
 
     var isBedtime: Bool { kind == .bedtime }
+
+    /// Reps, or seconds for a hold.
+    var amount: Int {
+        get { pushupCount }
+        set { pushupCount = newValue }
+    }
+
+    /// "10 pushups" / "40 sec plank" / "Surprise me".
+    var challengeText: String {
+        surprise ? L("Surprise me") : exercise.amountText(amount)
+    }
+
+    /// The alarm as it should be challenged RIGHT NOW: a "Surprise me"
+    /// alarm gets an exercise drawn from `pool` (never the same one twice in
+    /// a row, when there is a choice) with that exercise's usual amount for
+    /// the alarm's difficulty. Any other alarm is returned unchanged.
+    func resolvedForRing(pool: [Exercise], avoiding last: Exercise? = nil) -> Alarm {
+        guard surprise else { return self }
+        var choices = pool.filter { $0 != last }
+        if choices.isEmpty { choices = pool }
+        guard let pick = choices.randomElement() else { return self }
+        var copy = self
+        copy.exercise = pick
+        copy.pushupCount = pick.defaultAmount(for: difficulty)
+        return copy
+    }
 }
 
 extension Alarm {

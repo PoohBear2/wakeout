@@ -26,6 +26,23 @@ final class StatsStore: ObservableObject {
 
     var lastFormReport: FormReport? { formReports.last }
 
+    /// The newest report for each exercise that has one, newest first — the
+    /// Coach tab's cards.
+    var latestReportPerExercise: [FormReport] {
+        var seen = Set<Exercise>()
+        var out: [FormReport] = []
+        for report in formReports.reversed() where !seen.contains(report.exercise) {
+            seen.insert(report.exercise)
+            out.append(report)
+        }
+        return out
+    }
+
+    /// Every report for one exercise, oldest → newest (score trend).
+    func reports(for exercise: Exercise) -> [FormReport] {
+        formReports.filter { $0.exercise == exercise }
+    }
+
     private let defaults: UserDefaults
     private let storageKey = "stats.events.v1"
     /// Id of the currently-open (fired, not yet completed) event. Persisted so a
@@ -72,10 +89,11 @@ final class StatsStore: ObservableObject {
     }
 
     /// Log that the current alarm's pushups were completed. Closes the open event.
-    func logCompletion(reps: Int, at date: Date = Date()) {
+    func logCompletion(reps: Int, exercise: Exercise = .pushup, at date: Date = Date()) {
         guard let id = openEventID, let idx = events.firstIndex(where: { $0.id == id }) else { return }
         events[idx].completedAt = date
         events[idx].repsDone = reps
+        events[idx].exercise = exercise
         openEventID = nil
         save()
     }
@@ -88,11 +106,12 @@ final class StatsStore: ObservableObject {
 
     /// Log a finished free workout as an already-completed session. Never
     /// touches the open (ringing) alarm event.
-    func logFreeWorkout(reps: Int, at date: Date = Date()) {
+    func logFreeWorkout(reps: Int, exercise: Exercise = .pushup, at date: Date = Date()) {
         guard reps > 0 else { return }
         var event = AlarmEvent(alarmID: Self.freeWorkoutID, firedAt: date)
         event.completedAt = date
         event.repsDone = reps
+        event.exercise = exercise
         events.append(event)
         save()
     }
@@ -146,7 +165,11 @@ final class StatsStore: ObservableObject {
     /// fresh O(n) pass over the whole event log.
     private struct Derived {
         let completedEvents: [AlarmEvent]
+        /// Reps across every rep exercise (holds are counted in seconds,
+        /// separately).
         let totalPushups: Int
+        let totalHoldSeconds: Int
+        let perExercise: [Exercise: Int]
         let completionRate: Double
         let dailyPushups: [Date: Int]
         let currentStreak: Int
@@ -166,11 +189,20 @@ final class StatsStore: ObservableObject {
         let alarmEvents = events.filter { $0.alarmID != Self.freeWorkoutID }
         let alarmCompleted = alarmEvents.reduce(0) { $0 + ($1.isCompleted ? 1 : 0) }
         var totals: [Date: Int] = [:]
-        for event in completed { totals[event.day, default: 0] += event.repsDone }
+        var perExercise: [Exercise: Int] = [:]
+        for event in completed {
+            // The daily figure is "work done": reps, plus a hold's seconds.
+            totals[event.day, default: 0] += event.repsDone
+            perExercise[event.resolvedExercise, default: 0] += event.repsDone
+        }
         let days = Set(totals.keys)
+        let reps = perExercise.filter { $0.key.kind == .reps }.values.reduce(0, +)
+        let held = perExercise.filter { $0.key.kind == .hold }.values.reduce(0, +)
         let d = Derived(
             completedEvents: completed,
-            totalPushups: completed.reduce(0) { $0 + $1.repsDone },
+            totalPushups: reps,
+            totalHoldSeconds: held,
+            perExercise: perExercise,
             completionRate: alarmEvents.isEmpty ? 0 : Double(alarmCompleted) / Double(alarmEvents.count),
             dailyPushups: totals,
             currentStreak: Self.currentStreak(days: days),
@@ -182,7 +214,13 @@ final class StatsStore: ObservableObject {
 
     var completedEvents: [AlarmEvent] { stats.completedEvents }
 
+    /// All-time reps across every rep exercise.
     var totalPushups: Int { stats.totalPushups }
+    var totalReps: Int { stats.totalPushups }
+    /// All-time seconds held (plank).
+    var totalHoldSeconds: Int { stats.totalHoldSeconds }
+    /// All-time amount per exercise (reps, or seconds for a hold).
+    var totalsByExercise: [Exercise: Int] { stats.perExercise }
 
     /// Completed ÷ fired alarms, in 0...1 (free workouts excluded). Zero when
     /// nothing has fired yet.

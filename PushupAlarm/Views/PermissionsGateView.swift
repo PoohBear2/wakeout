@@ -124,7 +124,7 @@ struct PermissionsBanner: View {
                     }
                     if !permissions.camera {
                         permissionBox("📷", L("Camera is off"),
-                                      L("Pushups can’t be counted"))
+                                      L("Your reps can’t be counted"))
                     }
                 }
 
