@@ -24,6 +24,7 @@ struct PushupAlarmApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        Season.applyFirstLaunchDefault()
         Analytics.configure()
     }
 

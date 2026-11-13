@@ -8,6 +8,10 @@ import SwiftUI
 /// week wins, Easter wins over plain spring, and so on). The Settings screen
 /// can pin a season for previewing (`Season.override`).
 enum Season: String, CaseIterable, Identifiable {
+    /// The plain look: a calm wash, the brand colours, nothing moving.
+    /// Never chosen by the calendar: it is where new installs start (see
+    /// `applyFirstLaunchDefault`) and a choice in Settings.
+    case classic
     case lunarNewYear, newYear, valentines, easter, halloween, christmas
     case winter, spring, summer, autumn
 
@@ -15,8 +19,23 @@ enum Season: String, CaseIterable, Identifiable {
 
     // MARK: - Resolution
 
-    /// Persisted preview pin ("" = follow the calendar).
+    /// Persisted look ("" = follow the calendar).
     static let overrideKey = "season.override.v1"
+
+    /// New installs start on the plain Classic look; the seasons are a
+    /// choice in Settings → Look. Run once, at launch, before anything reads
+    /// `current`. Anyone who already finished onboarding (an install from
+    /// before Classic existed) or already picked a look is left alone — their
+    /// app keeps following the calendar.
+    static let defaultAppliedKey = "season.defaultApplied.v1"
+
+    static func applyFirstLaunchDefault(_ defaults: UserDefaults = .standard) {
+        guard !defaults.bool(forKey: defaultAppliedKey) else { return }
+        defaults.set(true, forKey: defaultAppliedKey)
+        guard !defaults.bool(forKey: AppSettings.onboarded),
+              defaults.string(forKey: overrideKey) == nil else { return }
+        defaults.set(Season.classic.rawValue, forKey: overrideKey)
+    }
 
     /// The season in effect right now — the override if one is pinned,
     /// otherwise today's.
@@ -93,6 +112,7 @@ enum Season: String, CaseIterable, Identifiable {
 
     var emoji: String {
         switch self {
+        case .classic:      return "🤍"
         case .lunarNewYear: return "🧧"
         case .newYear:      return "🎆"
         case .valentines:   return "💝"
@@ -109,6 +129,7 @@ enum Season: String, CaseIterable, Identifiable {
     /// Localised display name.
     var title: String {
         switch self {
+        case .classic:      return L("Classic")
         case .lunarNewYear: return L("Lunar New Year")
         case .newYear:      return L("New Year")
         case .valentines:   return L("Valentine's")
@@ -125,6 +146,7 @@ enum Season: String, CaseIterable, Identifiable {
     /// The little line under the greeting on the home screen.
     var tagline: String {
         switch self {
+        case .classic:      return L("Your AI exercise alarm")
         case .lunarNewYear: return L("Wake up lucky. 🧧")
         case .newYear:      return L("New year, new mornings.")
         case .valentines:   return L("Love yourself: get up. 💘")
@@ -143,6 +165,7 @@ enum Season: String, CaseIterable, Identifiable {
     /// Two accent colours — the season's gradient (buttons, chips, toggles).
     var accentColors: [Color] {
         switch self {
+        case .classic:      return [Color(hex: 0xFF4D8D), Color(hex: 0x8F6BFF)]
         case .lunarNewYear: return [Color(hex: 0xE63946), Color(hex: 0xFFB703)]
         case .newYear:      return [Color(hex: 0xFFD166), Color(hex: 0xEF476F)]
         case .valentines:   return [Color(hex: 0xFF5D8F), Color(hex: 0xFF8FAB)]
@@ -165,6 +188,7 @@ enum Season: String, CaseIterable, Identifiable {
     /// Soft background wash behind the particles. Two stops, top → bottom.
     func backdropColors(dark: Bool) -> [Color] {
         switch self {
+        case .classic:      return dark ? [Color(hex: 0x1A1730), Color(hex: 0x08080F)] : [Color(hex: 0xF6F4FF), Color(hex: 0xFFFFFF)]
         case .lunarNewYear: return dark ? [Color(hex: 0x3A0A12), Color(hex: 0x120508)] : [Color(hex: 0xFFE3E0), Color(hex: 0xFFF6E5)]
         case .newYear:      return dark ? [Color(hex: 0x1A1033), Color(hex: 0x070512)] : [Color(hex: 0xEDE7FF), Color(hex: 0xFFF3D6)]
         case .valentines:   return dark ? [Color(hex: 0x3B0C22), Color(hex: 0x15060E)] : [Color(hex: 0xFFE4EE), Color(hex: 0xFFF5F8)]
@@ -181,6 +205,7 @@ enum Season: String, CaseIterable, Identifiable {
     /// What's falling / floating / glowing on the wallpaper.
     var particles: ParticleStyle {
         switch self {
+        case .classic:      return .none
         case .lunarNewYear: return .lanterns
         case .newYear:      return .fireworks
         case .valentines:   return .hearts
@@ -198,6 +223,7 @@ enum Season: String, CaseIterable, Identifiable {
     /// to the year-round ones). The first is the headline shelf.
     var soundCategories: [SoundCategory] {
         switch self {
+        case .classic:      return []
         case .lunarNewYear: return [.lunarNewYear, .winter]
         case .newYear:      return [.newYear, .christmas, .winter]
         case .valentines:   return [.valentines, .winter]
@@ -214,6 +240,7 @@ enum Season: String, CaseIterable, Identifiable {
 
 /// The kind of thing the wallpaper animates.
 enum ParticleStyle {
+    case none
     case snow, leaves, spooky, lanterns, hearts, petals, fireworks, bubbles, eggs
 }
 

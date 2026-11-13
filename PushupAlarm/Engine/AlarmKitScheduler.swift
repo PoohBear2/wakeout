@@ -66,6 +66,17 @@ final class AlarmKitScheduler {
         }.value
     }
 
+    /// Cancel daemon registrations OFF the main thread. Each `cancel` is a
+    /// synchronous round trip to the alarm daemon; finishing a challenge
+    /// cancels a whole re-ring chain (21 registrations), and doing that on
+    /// the main thread froze the success screen for as long as it took.
+    private nonisolated static func daemonCancel(_ ids: [UUID]) async {
+        guard !ids.isEmpty else { return }
+        await Task.detached(priority: .userInitiated) {
+            for id in ids { try? AlarmManager.shared.cancel(id: id) }
+        }.value
+    }
+
     /// Empty metadata — everything is keyed off the alarm id.
     struct Metadata: AlarmMetadata {}
 
@@ -268,7 +279,7 @@ final class AlarmKitScheduler {
                                                     calm: plan.alarm.isBedtime, sound: plan.alarm.sound)
                 saveState()
                 if let old, old != newKitID, daemonIDs.contains(old) {
-                    try? manager.cancel(id: old)
+                    await Self.daemonCancel([old])
                 }
             }
             // On total failure the old registration (if any) is deliberately
@@ -285,13 +296,12 @@ final class AlarmKitScheduler {
         // engaged or resolved.
         let wantedKitIDs = Set(desired.keys.compactMap { registrations[$0]?.kitID })
         let wantedRearmIDs = Set(desired.keys.flatMap { rearms[$0] ?? [] })
-        for daemonAlarm in daemonAlarms {
-            guard gen == self.generation else { return }
-            if wantedKitIDs.contains(daemonAlarm.id) { continue }
-            if wantedRearmIDs.contains(daemonAlarm.id) { continue }
-            if daemonAlarm.state == .alerting { continue }   // engine's job
-            try? manager.cancel(id: daemonAlarm.id)
-        }
+        let unwanted = daemonAlarms.filter {
+            !wantedKitIDs.contains($0.id) && !wantedRearmIDs.contains($0.id)
+                && $0.state != .alerting   // a live ring is the engine's job
+        }.map(\.id)
+        await Self.daemonCancel(unwanted)
+        guard gen == self.generation else { return }
 
         // Drop mapping entries for alarms that are gone or disabled.
         for appID in registrations.keys where desired[appID] == nil {
@@ -327,9 +337,14 @@ final class AlarmKitScheduler {
     func stop(alarmID appID: UUID) {
         Task { @MainActor in
             guard let daemonAlarms = await Self.daemonAlarms() else { return }
-            for a in daemonAlarms where a.state == .alerting && self.appAlarmID(for: a.id) == appID {
-                try? self.manager.stop(id: a.id)
-            }
+            let ids = daemonAlarms
+                .filter { $0.state == .alerting && self.appAlarmID(for: $0.id) == appID }
+                .map(\.id)
+            guard !ids.isEmpty else { return }
+            // Off the main thread, like every other daemon write.
+            await Task.detached(priority: .userInitiated) {
+                for id in ids { try? AlarmManager.shared.stop(id: id) }
+            }.value
         }
     }
 
@@ -384,6 +399,13 @@ final class AlarmKitScheduler {
         return "os\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
     }()
 
+    /// The sound part of a fingerprint. Imported songs carry a marker so
+    /// registrations made before their lock-screen copy existed are
+    /// re-registered once (bundled sounds are untouched).
+    private static func soundTag(_ sound: String) -> String {
+        sound.hasPrefix(AlarmSound.customPrefix) ? sound + ":ls1" : sound
+    }
+
     private func desiredRegistration(for alarm: Alarm) -> (schedule: AlarmKit.Alarm.Schedule, fingerprint: String)? {
         if alarm.repeatDays.isEmpty {
             guard let fire = alarm.nextFireDate() else { return nil }
@@ -395,7 +417,7 @@ final class AlarmKitScheduler {
             // c4 = "Do workout" stop control that opens the challenge; c3 =
             // honest white Stop; c2 = no-snooze + re-arm). Bumping it makes the
             // next sync re-register every alarm scheduled with an older config.
-            let fingerprint = "once:\(Int(fire.timeIntervalSince1970)):c9:\(alarm.kind.rawValue):\(alarm.sound):\(Season.current.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
+            let fingerprint = "once:\(Int(fire.timeIntervalSince1970)):c9:\(alarm.kind.rawValue):\(Self.soundTag(alarm.sound)):\(Season.current.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
             return (schedule, fingerprint)
         } else {
             let time = AlarmKit.Alarm.Schedule.Relative.Time(hour: alarm.hour, minute: alarm.minute)
@@ -404,7 +426,7 @@ final class AlarmKitScheduler {
                 AlarmKit.Alarm.Schedule.Relative(time: time, repeats: .weekly(weekdays))
             )
             let days = alarm.repeatDays.sorted().map { String($0.rawValue) }.joined(separator: ",")
-            let fingerprint = "weekly:\(alarm.hour):\(alarm.minute):\(days):c9:\(alarm.kind.rawValue):\(alarm.sound):\(Season.current.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
+            let fingerprint = "weekly:\(alarm.hour):\(alarm.minute):\(days):c9:\(alarm.kind.rawValue):\(Self.soundTag(alarm.sound)):\(Season.current.rawValue):\(AppLanguage.current.rawValue):\(Self.osTag)"
             return (schedule, fingerprint)
         }
     }
@@ -469,7 +491,7 @@ final class AlarmKitScheduler {
                 if attempt == attempts {
                     return kitID
                 }
-                try? manager.cancel(id: kitID)
+                await Self.daemonCancel([kitID])
             } catch {
             }
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -531,7 +553,15 @@ final class AlarmKitScheduler {
         // there; the app's own ringer plays the real file once engaged.
         // The bundled MP3 twin, or the system alarm sound for imports
         // (which aren't in the bundle).
-        let bundledName = AlarmSound.resolve(sound).alarmKitSoundName
+        //
+        // An IMPORTED song has no bundled file, so the lock-screen alert used
+        // to fall back to the system alarm sound — not the sound the user
+        // set. It now gets a CAF copy in the app's Library/Sounds (the other
+        // place a named alert sound may live; the same copy the notification
+        // volley uses), so the alert plays the user's own song too.
+        let chosen = AlarmSound.resolve(sound)
+        let bundledName = chosen.alarmKitSoundName
+            ?? NotificationSoundExporter.notificationSoundName(for: chosen)
         return AlarmManager.AlarmConfiguration(
             countdownDuration: nil,
             schedule: alarmSchedule,
@@ -632,6 +662,37 @@ final class AlarmKitScheduler {
     /// zero.
     private func rearm(appID: UUID, after seconds: TimeInterval, label: String) async {
         guard isAuthorized else { return }
+        // Re-arms run ONE AT A TIME, and each belongs to the epoch it was
+        // requested in. `cancelRearm` (challenge finished) starts a new
+        // epoch, which voids every re-arm requested before it — including
+        // one that is half-way through its awaits. Without this, a guard
+        // refresh that was in flight when the workout ended carried on
+        // AFTER the cancel and registered a fresh 10-minute chain nobody
+        // owned: the finished alarm rang again 15 seconds later, and then
+        // every 30 seconds.
+        let epoch = rearmEpoch[appID, default: 0]
+        let previous = rearmQueue
+        let task = Task { @MainActor in
+            await previous?.value
+            await self.performRearm(appID: appID, after: seconds, label: label, epoch: epoch)
+        }
+        rearmQueue = task
+        await task.value
+    }
+
+    /// Bumped by `cancelRearm`; see `rearm`.
+    private var rearmEpoch: [UUID: Int] = [:]
+    private var rearmQueue: Task<Void, Never>?
+
+    private func performRearm(appID: UUID, after seconds: TimeInterval, label: String, epoch: Int) async {
+        // Still wanted? Checked after EVERY await below.
+        func live() -> Bool { rearmEpoch[appID, default: 0] == epoch }
+        // Cancelled mid-flight: take back whatever this call registered.
+        func abandon(_ ids: [UUID]) async {
+            cancelVolley(appID: appID)
+            await Self.daemonCancel(ids)
+        }
+        guard live() else { return }
 
         // Snapshot the existing chain — do NOT cancel anything yet.
         let old = rearms[appID] ?? []
@@ -646,6 +707,7 @@ final class AlarmKitScheduler {
             // The new guard never landed — keep the old chain untouched.
             return
         }
+        guard live() else { await abandon([guardID]); return }
 
         // Track the new guard immediately, carrying the old tail forward, so
         // a process death during the tail work below loses nothing.
@@ -656,7 +718,8 @@ final class AlarmKitScheduler {
         // Audible half for an UNLOCKED phone: refreshed while this process
         // is alive so the burst only ever fires once it is dead.
         if Date().timeIntervalSince(lastBurstRefresh[appID] ?? .distantPast) > Self.burstRefreshInterval {
-            await scheduleVolleyBurst(appID: appID, firstAt: seconds)
+            await scheduleVolleyBurst(appID: appID, firstAt: seconds, isLive: live)
+            guard live() else { await abandon([guardID]); return }
             lastBurstRefresh[appID] = Date()
         }
 
@@ -664,7 +727,8 @@ final class AlarmKitScheduler {
         //    guard refresh stays a single daemon write.
         let stale = Date().timeIntervalSince(lastTailRefresh[appID] ?? .distantPast) > Self.tailRefreshInterval
         if tail.isEmpty || stale {
-            tail = await scheduleChainTail(appID: appID, guardDelay: seconds, label: label)
+            tail = await scheduleChainTail(appID: appID, guardDelay: seconds, label: label, isLive: live)
+            guard live() else { await abandon([guardID] + tail); return }
             lastTailRefresh[appID] = Date()
             rearms[appID] = [guardID] + tail
             saveState()
@@ -680,9 +744,7 @@ final class AlarmKitScheduler {
         guard !toRetire.isEmpty else { return }
         let alerting = Set(((await Self.daemonAlarms()) ?? [])
             .filter { $0.state == .alerting }.map(\.id))
-        for kitID in toRetire where !alerting.contains(kitID) {
-            try? manager.cancel(id: kitID)
-        }
+        await Self.daemonCancel(toRetire.filter { !alerting.contains($0) })
     }
 
     /// Schedule the chain tail: `chainSize` fresh one-shots at `guardDelay +
@@ -691,10 +753,12 @@ final class AlarmKitScheduler {
     /// challenge (and re-bases the whole chain via `rearmAfterStop`). Plain,
     /// non-retried schedule calls — the guard is the verified critical
     /// member — with one read-back to log how many landed.
-    private func scheduleChainTail(appID: UUID, guardDelay: TimeInterval, label: String) async -> [UUID] {
+    private func scheduleChainTail(appID: UUID, guardDelay: TimeInterval, label: String,
+                                   isLive: () -> Bool) async -> [UUID] {
         let base = Date().addingTimeInterval(guardDelay)
         var ids: [UUID] = []
         for i in 1...Self.chainSize {
+            guard isLive() else { break }   // cancelled: the caller cleans up `ids`
             let kitID = UUID()
             let config = configuration(
                 stopID: appID,
@@ -774,7 +838,8 @@ final class AlarmKitScheduler {
     /// same-instant collision with a chain alarm. The +14 (one burst
     /// spacing later than the guard + 3 s it used to be) is what buys the
     /// re-base its stall tolerance.
-    private func scheduleVolleyBurst(appID: UUID, firstAt seconds: TimeInterval) async {
+    private func scheduleVolleyBurst(appID: UUID, firstAt seconds: TimeInterval,
+                                     isLive: () -> Bool) async {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized else {
@@ -782,6 +847,7 @@ final class AlarmKitScheduler {
         }
         let content = volleyContent(appID: appID)
         for i in 0..<Self.burstCount {
+            guard isLive() else { return }   // cancelled: the caller clears the volley
             let t = max(seconds + 3 + Self.burstSpacing + Double(i) * Self.burstSpacing, 1)
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: t, repeats: false)
             // Async context: `add` resolves to the async throwing overload;
@@ -824,15 +890,14 @@ final class AlarmKitScheduler {
     /// Strictly scoped to the given alarm — another alarm's pending re-arm
     /// (its pushups are still owed) is never touched by resolving this one.
     func cancelRearm(for appID: UUID) {
+        rearmEpoch[appID, default: 0] += 1   // void any re-arm still in flight
         loadState()   // pick up re-arms registered by an intent's background launch
         lastTailRefresh.removeValue(forKey: appID)
         lastBurstRefresh.removeValue(forKey: appID)
         cancelVolley(appID: appID)
         guard let chain = rearms.removeValue(forKey: appID), !chain.isEmpty else { return }
-        for kitID in chain {
-            try? manager.cancel(id: kitID)
-        }
         saveState()
+        Task { await Self.daemonCancel(chain) }
     }
 
     // MARK: - Helpers

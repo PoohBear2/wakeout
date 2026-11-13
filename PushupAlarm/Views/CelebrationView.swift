@@ -56,6 +56,9 @@ struct CelebrationView: View {
     var onDone: () -> Void
 
     @State private var appeared = false
+    static func omit(_ k: String) -> Bool {
+        (UserDefaults.standard.string(forKey: "debugCelebrationOmit") ?? "").contains(k)
+    }
     @Environment(\.requestReview) private var requestReview
     @EnvironmentObject private var storeManager: StoreManager
     @EnvironmentObject private var stats: StatsStore
@@ -65,7 +68,7 @@ struct CelebrationView: View {
             LinearGradient(colors: [Theme.indigo, info.exercise.tint],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
-            if !info.isBedtime {
+            if !info.isBedtime, !Self.omit("c") {
                 ConfettiView()
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
@@ -73,8 +76,10 @@ struct CelebrationView: View {
 
             VStack(spacing: 18) {
                 // Brand header — the app logo with the app name, top center.
+                if !Self.omit("b") {
                 BrandHeader(logoSize: 36, font: .title3.weight(.bold))
                     .padding(.top, 8)
+                }
 
                 Spacer()
 
@@ -113,7 +118,7 @@ struct CelebrationView: View {
                 }
                 .padding(.top, 8)
 
-                if let report = info.report {
+                if let report = info.report, !Self.omit("o") {
                     coachCard(report)
                         .padding(.top, 6)
                 }
@@ -129,7 +134,7 @@ struct CelebrationView: View {
 
                 Spacer()
 
-                ShareButton
+                if !Self.omit("s") { ShareButton }
 
                 // Styling lives INSIDE the button's label and the hit area is
                 // made explicit with `contentShape` — styling applied outside
@@ -149,8 +154,23 @@ struct CelebrationView: View {
             .padding(24)
         }
         .onAppear {
+            #if DEBUG
+            DebugHooks.mark("celebration appeared")
+            #endif
             withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) { appeared = true }
         }
+        #if DEBUG
+        .onDisappear { DebugHooks.mark("celebration gone") }
+        .task {
+            // `-debugDoneAfter N`: tap Done N seconds after the screen appears.
+            let after = UserDefaults.standard.double(forKey: "debugDoneAfter")
+            guard after > 0 else { return }
+            try? await Task.sleep(for: .seconds(after))
+            guard !Task.isCancelled else { return }
+            DebugHooks.mark("Done tapped")
+            onDone()
+        }
+        #endif
         .task {
             // Let the checkmark land and the numbers sink in, then ask.
             guard info.askForRating else { return }

@@ -70,6 +70,12 @@ struct ContentView: View {
             SeasonalBackdrop(season: season, overlay: true)
                 .allowsHitTesting(false)
         }
+        // Everything under a full-screen cover (alarm, practice, onboarding)
+        // is hidden: stop its particles so they don't compete with the
+        // screen on top. Applied BEFORE the covers, so their content is not
+        // affected.
+        .environment(\.seasonalPaused,
+                     engine.ringingAlarm != nil || router.practice != nil || !onboarded)
         .environmentObject(router)
         .onReceive(NotificationCenter.default.publisher(
             for: UIApplication.didBecomeActiveNotification)) { _ in

@@ -20,6 +20,21 @@ struct CameraPreview: UIViewRepresentable {
             uiView.videoPreviewLayer.session = session
         }
     }
+
+    /// The preview is leaving the screen (the challenge just finished).
+    /// Releasing a preview layer whose session is still shutting down makes
+    /// the MAIN thread wait for the camera to stop — a visible freeze right
+    /// as the success screen appears. So the view is kept alive until the
+    /// session has stopped on a background queue, and only then let go.
+    static func dismantleUIView(_ uiView: PreviewView, coordinator: ()) {
+        guard let session = uiView.videoPreviewLayer.session else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            session.stopRunning()   // no-op if the detector already stopped it
+            DispatchQueue.main.async {
+                uiView.videoPreviewLayer.session = nil
+            }
+        }
+    }
 }
 
 /// A UIView whose backing layer is an AVCaptureVideoPreviewLayer.

@@ -10,8 +10,8 @@ struct ShareCard: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Theme.indigo, Theme.violet],
-                           startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Theme.pink, Theme.brandViolet],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
 
             VStack(spacing: 20) {
                 // Brand row: the app icon with the wordmark to its right.

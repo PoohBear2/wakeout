@@ -20,6 +20,9 @@ struct SeasonalBackdrop: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Set while a full-screen cover hides this view: the particles stop
+    /// ticking instead of animating, unseen, behind the alarm.
+    @Environment(\.seasonalPaused) private var paused
 
     var body: some View {
         ZStack {
@@ -29,12 +32,16 @@ struct SeasonalBackdrop: View {
                 RadialGradient(colors: [season.accent.opacity(scheme == .dark ? 0.22 : 0.18), .clear],
                                center: .top, startRadius: 0, endRadius: 520)
             }
-            if reduceMotion {
+            if season.particles == .none {
+                // The classic look: just the wash. No canvas, no timeline.
+                EmptyView()
+            } else if reduceMotion {
                 particleCanvas(time: 0)
             } else {
                 // Over the camera feed (transparent mode) run lighter: 20 fps
                 // and fewer particles, so the pose detector keeps every cycle.
-                TimelineView(.animation(minimumInterval: transparent ? 1.0 / 20 : 1.0 / 30)) { timeline in
+                TimelineView(.animation(minimumInterval: transparent ? 1.0 / 20 : 1.0 / 30,
+                                        paused: paused)) { timeline in
                     particleCanvas(time: timeline.date.timeIntervalSinceReferenceDate)
                 }
             }
@@ -53,6 +60,18 @@ struct SeasonalBackdrop: View {
                                       alpha: overlay ? 0.6 : (subtle ? 0.75 : 0.95))
             field.draw(in: &ctx, size: size, time: time)
         }
+    }
+}
+
+private struct SeasonalPausedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// True while the seasonal particles should hold still (see `SeasonalBackdrop`).
+    var seasonalPaused: Bool {
+        get { self[SeasonalPausedKey.self] }
+        set { self[SeasonalPausedKey.self] = newValue }
     }
 }
 
@@ -78,6 +97,7 @@ struct ParticleField {
 
     func draw(in ctx: inout GraphicsContext, size: CGSize, time t: TimeInterval) {
         switch style {
+        case .none:      break
         case .snow:      drawFalling(&ctx, size, t, kind: .snow,  speed: 14...34, sizes: 2.5...8,  sway: 14)
         case .petals:    drawFalling(&ctx, size, t, kind: .petal, speed: 16...34, sizes: 5...10,   sway: 28)
         case .leaves:    drawFalling(&ctx, size, t, kind: .leaf,  speed: 18...40, sizes: 8...15,   sway: 34)

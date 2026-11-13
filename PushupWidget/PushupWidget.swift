@@ -400,8 +400,8 @@ struct PushupWidgetEntryView: View {
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .containerBackground(for: .widget) {
-            LinearGradient(colors: [Color(red: 0.46, green: 0.43, blue: 0.94),
-                                    Color(red: 0.65, green: 0.50, blue: 0.97)],
+            LinearGradient(colors: [Color(red: 1.0, green: 0.302, blue: 0.553),
+                                    Color(red: 0.561, green: 0.420, blue: 1.0)],
                            startPoint: .top, endPoint: .bottom)
         }
     }
@@ -445,8 +445,8 @@ struct PushupWidgetEntryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .containerBackground(for: .widget) {
-            LinearGradient(colors: [Color(red: 0.46, green: 0.43, blue: 0.94),
-                                    Color(red: 0.65, green: 0.50, blue: 0.97)],
+            LinearGradient(colors: [Color(red: 1.0, green: 0.302, blue: 0.553),
+                                    Color(red: 0.561, green: 0.420, blue: 1.0)],
                            startPoint: .top, endPoint: .bottom)
         }
     }

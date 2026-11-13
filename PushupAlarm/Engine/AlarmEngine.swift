@@ -139,9 +139,9 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         }
         if let data = defaults.data(forKey: wakeCheckKey),
            let saved = try? JSONDecoder().decode(WakeCheck.self, from: data) {
-            // One that expired long ago (the app was dead through it) is over:
-            // the system alarm already rang for it.
-            wakeCheck = Date().timeIntervalSince(saved.deadline) < 15 * 60 ? saved : nil
+            // One that expired long ago (the app was dead through it) is
+            // retired by `expireStaleWakeCheck` once the store is attached.
+            wakeCheck = saved
         }
     }
 
@@ -204,13 +204,21 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         // finished, then any fire that passed without ever being engaged.
         if let id = unsatisfiedAlarmID {
             if let alarm = store.alarms.first(where: { $0.id == id }) {
-                beginRinging(for: alarm)
+                // Still inside its ring window → the challenge comes back.
+                // Long past it → that ring is over (see `owedWindow`).
+                let since = defaults.object(forKey: unsatisfiedSinceKey) as? TimeInterval
+                if let since, Date().timeIntervalSince1970 - since > Self.owedWindow {
+                    retireStaleRing(alarm)
+                } else {
+                    beginRinging(for: alarm)
+                }
             } else {
                 clearUnsatisfied()
             }
         }
         checkAlarmKitAlerting()
         enforceMissedFires()
+        expireStaleWakeCheck()
 
         rescheduleAll(store.alarms)
     }
@@ -312,19 +320,81 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// challenge NOW. Tapping Stop on the system alert only silences that
     /// sound — the pushups are still owed the moment the app is opened.
     private func enforceMissedFires() {
-        guard ringingAlarm == nil else { return }
+        guard ringingAlarm == nil, let store else { return }
         guard let dict = defaults.dictionary(forKey: expectedFiresKey) as? [String: TimeInterval]
         else { return }
 
         let now = Date().timeIntervalSince1970
+        var owed: [(alarm: Alarm, due: TimeInterval)] = []
+        for (key, due) in dict where due <= now {
+            guard let id = UUID(uuidString: key),
+                  let alarm = store.alarms.first(where: { $0.id == id }), alarm.isEnabled
+            else { continue }
+            if isOwed(alarm) {
+                owed.append((alarm, due))
+            } else {
+                // Its ring window is long gone: that occurrence is over. An
+                // alarm rings at its time, not hours later when the app is
+                // next opened.
+                retireStaleRing(alarm)
+            }
+        }
         // If several fires were missed, enforce the most recent one.
-        guard let missed = dict.filter({ $0.value <= now }).max(by: { $0.value < $1.value }),
-              let id = UUID(uuidString: missed.key),
-              let alarm = store?.alarms.first(where: { $0.id == id }),
-              alarm.isEnabled
-        else { return }
+        guard let missed = owed.max(by: { $0.due < $1.due }) else { return }
+        beginRinging(for: missed.alarm)
+    }
 
-        beginRinging(for: alarm)
+    // MARK: - What is owed, and for how long
+
+    /// How long after its set time an unanswered alarm can still ring. It
+    /// covers the whole system re-ring chain (~10 min) and notification
+    /// volley (~19 min) with room to spare; past it, the occurrence is over
+    /// and nothing rings until the alarm's next scheduled time.
+    static let owedWindow: TimeInterval = 30 * 60
+
+    /// Is a ring for this alarm legitimate RIGHT NOW? True only when an
+    /// occurrence is actually outstanding: a challenge that was engaged and
+    /// never finished, a pending wake-up check, or a scheduled time that
+    /// passed within `owedWindow` and was never answered.
+    ///
+    /// This is what keeps a FINISHED alarm quiet: completing the challenge
+    /// moves the alarm's record on to its next occurrence (or removes it,
+    /// for a one-off), so any registration still left in the daemon for the
+    /// finished occurrence is recognised as stale and silenced instead of
+    /// starting the challenge again.
+    private func isOwed(_ alarm: Alarm) -> Bool {
+        if unsatisfiedAlarmID == alarm.id || wakeCheck?.alarmID == alarm.id { return true }
+        let records = (defaults.dictionary(forKey: expectedFiresKey) as? [String: TimeInterval]) ?? [:]
+        let now = Date().timeIntervalSince1970
+        // No record, or one that points at a future occurrence: nothing is
+        // outstanding. (A minute of slack for a fire that lands early.)
+        guard let due = records[alarm.id.uuidString], due <= now + 60 else { return false }
+        if now - due <= Self.owedWindow { return true }
+        // The record is an OLD unanswered fire — but a newer occurrence of a
+        // repeating alarm may be the one ringing now.
+        if let recent = alarm.nextFireDate(after: Date(timeIntervalSince1970: now - Self.owedWindow)),
+           recent.timeIntervalSince1970 <= now + 60 {
+            return true
+        }
+        return false
+    }
+
+    /// An occurrence that can no longer ring (see `owedWindow`): clear every
+    /// trace of it — the daemon's re-ring chain, the unsatisfied flag, the
+    /// missed-fire record — and switch a one-off alarm off, exactly as if it
+    /// had rung and been missed.
+    private func retireStaleRing(_ alarm: Alarm) {
+        alarmKitCancelRearm(alarm.id)
+        if unsatisfiedAlarmID == alarm.id {
+            stats?.abandonOpenEvent()
+            clearUnsatisfied()
+        }
+        if defaults.string(forKey: pendingChallengeKey) == alarm.id.uuidString {
+            defaults.removeObject(forKey: pendingChallengeKey)
+        }
+        defaults.removeObject(forKey: surpriseChoiceKey(alarm.id))
+        refreshExpectedFire(for: alarm)
+        disableIfOneOff(alarm)
     }
 
     // MARK: - Reminders: streak nudge (M7) + bedtime (M8)
@@ -587,13 +657,20 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     private func alarmKitArmGuard(_ id: UUID) {
 #if canImport(AlarmKit)
         if alarmKitActive, #available(iOS 26.0, *) {
+            // One refresh at a time: they are serialized in the scheduler,
+            // so stacking them up behind a slow one only builds a backlog.
+            guard !guardRefreshInFlight else { return }
+            guardRefreshInFlight = true
             lastGuardRefresh = Date()
             Task { @MainActor in
                 await AlarmKitScheduler.shared.armGuard(for: id)
+                self.guardRefreshInFlight = false
             }
         }
 #endif
     }
+
+    private var guardRefreshInFlight = false
 
     /// When the challenge guard was last (re)armed — drives the ~5 s refresh.
     private var lastGuardRefresh = Date.distantPast
@@ -695,6 +772,13 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             // The system alert was just silenced for an id we can't resolve —
             // log it loudly, because to the user this looks like an alarm that
             // "never went off". Missed-fire enforcement remains the backstop.
+            return true
+        }
+        guard isOwed(alarm) else {
+            // A registration left over from an occurrence that is already
+            // finished (or long expired). It was silenced above; clear out
+            // whatever else is queued behind it and do NOT ring.
+            alarmKitCancelRearm(id)
             return true
         }
         beginRinging(for: alarm)
@@ -808,17 +892,36 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// The user finished the pushups. Stops the alarm and hands off to the
     /// celebration screen (the cover stays up until `finishCelebration()`).
     func completeChallenge(for alarm: Alarm) {
+        #if DEBUG
+        DebugHooks.mark("completeChallenge begin")
+        defer { DebugHooks.mark("completeChallenge end") }
+        #endif
         stopRingWatchdog()
+        #if DEBUG
+        DebugHooks.mark("T watchdog")
+        #endif
         RingtonePlayer.shared.stopRinging()
+        #if DEBUG
+        DebugHooks.mark("T stopRinging")
+        #endif
         alarmKitStop(alarm.id)        // end the alerting system alarm, if any.
         alarmKitCancelRearm(alarm.id) // pushups done — no re-ring owed FOR THIS ALARM.
+        #if DEBUG
+        DebugHooks.mark("T alarmkit")
+        #endif
         // NOTE: a repeating alarm's weekly registration is deliberately NOT
         // cancelled — it already covers the next occurrence by itself. Other
         // alarms' registrations and re-arms are never touched here.
         stats?.logCompletion(reps: alarm.amount, exercise: alarm.exercise)
+        #if DEBUG
+        DebugHooks.mark("T logCompletion")
+        #endif
         Analytics.log(.alarmDone, ["reps": alarm.amount, "exercise": alarm.exercise.rawValue,
                                    "bedtime": alarm.isBedtime])
         Analytics.logOnce(.firstAlarmDone, ["reps": alarm.amount, "exercise": alarm.exercise.rawValue])
+        #if DEBUG
+        DebugHooks.mark("T analytics")
+        #endif
         clearUnsatisfied()
         defaults.removeObject(forKey: surpriseChoiceKey(alarm.id))
         // Wake-up check (wake alarms only): started before the one-off
@@ -826,22 +929,34 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         // check is pending — the daemon only keeps re-ring registrations
         // for alarms that are still on.
         let checking = startWakeCheckIfNeeded(for: alarm)
+        #if DEBUG
+        DebugHooks.mark("T wakecheck")
+        #endif
         // Retire THIS alarm's missed-fire record NOW, not at celebration
         // dismissal — if the app dies during the celebration, a stale record
         // would re-ring an already-satisfied alarm on the next launch.
         refreshExpectedFire(for: alarm)
+        #if DEBUG
+        DebugHooks.mark("T expected")
+        #endif
         // A one-off is switched off through the store, which already runs a
         // full reschedule (daemon sync + reminders + widget) — don't apply
         // the reminders a second time in that case.
         if checking || !disableIfOneOff(alarm) {
             applyReminders()   // refresh streak-nudge copy with the new streak
         }
+        #if DEBUG
+        DebugHooks.mark("T reminders")
+        #endif
 
         let completed = stats?.events.filter { $0.isCompleted && $0.alarmID != StatsStore.freeWorkoutID }.count ?? 0
         // The offer and the rating ask never share a celebration: two asks
         // in a row at the best moment in the app cannibalise each other.
         let offer = !alarm.isBedtime && StoreManager.shared.shouldOfferAfterAlarm(completedAlarms: completed)
         offerAfterCelebration = offer
+        #if DEBUG
+        DebugHooks.mark("T offer")
+        #endif
         completion = CelebrationInfo(
             pushups: alarm.amount,
             streak: stats?.currentStreak ?? 0,
@@ -998,9 +1113,14 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// app wasn't running has already rung through the system; if the alarm
     /// isn't ringing now, forget it.
     private func expireStaleWakeCheck() {
-        guard let check = wakeCheck, ringingAlarm == nil,
+        guard let check = wakeCheck, ringingAlarm == nil, let store,
               Date().timeIntervalSince(check.deadline) > 15 * 60 else { return }
         clearWakeCheck(cancelGuard: true)
+        // A one-off was kept switched on only for the check; it is over now,
+        // and must not come back tomorrow.
+        if let alarm = store.alarms.first(where: { $0.id == check.alarmID }) {
+            disableIfOneOff(alarm)
+        }
     }
 
     /// A free workout (the alarm list's workout button — no alarm ringing)
@@ -1030,6 +1150,10 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// challenge view — restarting the camera — while the cover is dismissing,
     /// which could hang the UI.
     func finishCelebration() {
+        #if DEBUG
+        DebugHooks.mark("finishCelebration begin")
+        defer { DebugHooks.mark("finishCelebration end") }
+        #endif
         // Decide BEFORE the cover drops: locked now + not Pro = that was
         // the free alarm, and the offer should follow immediately.
         postAlarmUpsellDue = offerAfterCelebration
@@ -1099,7 +1223,14 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
 
     // MARK: - Unsatisfied flag (persisted)
 
+    /// When the unsatisfied challenge was first engaged — a re-ring of the
+    /// same occurrence keeps the original time (see `owedWindow`).
+    private let unsatisfiedSinceKey = "unsatisfiedSince.v1"
+
     private func markUnsatisfied(_ alarmID: UUID) {
+        if unsatisfiedAlarmID != alarmID || defaults.object(forKey: unsatisfiedSinceKey) == nil {
+            defaults.set(Date().timeIntervalSince1970, forKey: unsatisfiedSinceKey)
+        }
         unsatisfiedAlarmID = alarmID
         defaults.set(alarmID.uuidString, forKey: unsatisfiedKey)
     }
@@ -1107,6 +1238,7 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     private func clearUnsatisfied() {
         unsatisfiedAlarmID = nil
         defaults.removeObject(forKey: unsatisfiedKey)
+        defaults.removeObject(forKey: unsatisfiedSinceKey)
     }
 
     // MARK: - UNUserNotificationCenterDelegate (reminders only)

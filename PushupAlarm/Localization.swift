@@ -174,7 +174,7 @@ enum Localization {
 extension Localization {
     static let es: [String: String] = [
         // Common
-        "Done": "Listo", "Cancel": "Cancelar", "Delete": "Eliminar",
+        "Done": "Listo", "Delete": "Eliminar",
         "Finish": "Terminar",
         "Close": "Cerrar", "Send": "Enviar", "Share": "Compartir",
         "Settings": "Ajustes", "Stats": "Estadísticas", "Alarms": "Alarmas",
@@ -185,7 +185,7 @@ extension Localization {
         "days completed": "días completados",
         "Once": "Una vez", "Every day": "Todos los días", "Weekdays": "Entre semana",
         "Beginner": "Principiante", "Standard": "Estándar", "Advanced": "Avanzado",
-        "pushups": "flexiones",
+        "push-ups": "flexiones",
         // Add / edit alarm
         "Time": "Hora", 
         "No days selected. Rings once, at the next time shown above.": "Sin días seleccionados: suena una vez, a la próxima hora indicada arriba.",
@@ -466,7 +466,7 @@ extension Localization {
         "Summer": "Verano",
         "Sun's up. You too.": "Salió el sol. Tú también.",
         "Tap the music button to import a song from Files.": "Toca el botón de música para importar una canción desde Archivos.",
-        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it.": "El fondo, los colores y los sonidos festivos cambian con la temporada. Fija una para verla.",
+        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it, or pick Classic for a plain look with no animation.": "El fondo, los colores y los sonidos festivos cambian con la temporada. Fija una para verla. O elige Clásico para un aspecto sencillo, sin animación.",
         "Trending": "Tendencias",
         "Valentine's": "San Valentín",
         "Wake up early": "Despertar temprano",
@@ -905,13 +905,23 @@ extension Localization {
         "Your coach has a tip. See it in the Coach tab.": "Tu coach tiene un consejo. Míralo en la pestaña Coach.",
         "Your last reps got shallow. Keep the depth to the end.": "Tus últimas reps fueron poco profundas. Mantén la profundidad hasta el final.",
         "Zombie Groans": "Gemidos de zombi",
+        "Drill Coach": "Sargento",
+        "Final Warning": "Último aviso",
+        "He talks you out of bed. On loop.": "Él te saca de la cama hablando. En bucle.",
+        "Her voice": "Voz de ella",
+        "His voice": "Voz de él",
+        "Lazy Head": "Perezoso",
+        "Rise and Shine": "Arriba, campeón",
+        "She talks you out of bed. On loop.": "Ella te saca de la cama hablando. En bucle.",
+        "Sleepyhead": "Dormilón",
+        "The Butler": "El mayordomo",
     ]
 }
 
 // MARK: - Français
 extension Localization {
     static let fr: [String: String] = [
-        "Done": "OK", "Cancel": "Annuler", "Delete": "Supprimer",
+        "Done": "OK", "Delete": "Supprimer",
         "Finish": "Terminer",
         "Close": "Fermer", "Send": "Envoyer", "Share": "Partager",
         "Settings": "Réglages", "Stats": "Statistiques", "Alarms": "Alarmes",
@@ -921,7 +931,7 @@ extension Localization {
         "days completed": "jours complétés",
         "Once": "Une fois", "Every day": "Tous les jours", "Weekdays": "En semaine",
         "Beginner": "Débutant", "Standard": "Standard", "Advanced": "Avancé",
-        "pushups": "pompes",
+        "push-ups": "pompes",
         "Time": "Heure", 
         "No days selected. Rings once, at the next time shown above.": "Aucun jour sélectionné : sonne une seule fois, à la prochaine heure indiquée ci-dessus.",
         "Rings weekly on the selected days only.": "Sonne chaque semaine, uniquement les jours sélectionnés.",
@@ -1188,7 +1198,7 @@ extension Localization {
         "Summer": "Été",
         "Sun's up. You too.": "Le soleil est levé. Vous aussi.",
         "Tap the music button to import a song from Files.": "Touchez le bouton musique pour importer une chanson depuis Fichiers.",
-        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it.": "Le fond, les couleurs et les sons de fête changent avec la saison. Épinglez-en une pour l'aperçu.",
+        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it, or pick Classic for a plain look with no animation.": "Le fond, les couleurs et les sons de fête changent avec la saison. Épinglez-en une pour l'aperçu. Ou choisissez Classique pour un look sobre, sans animation.",
         "Trending": "Tendances",
         "Valentine's": "Saint-Valentin",
         "Wake up early": "Se lever tôt",
@@ -1627,13 +1637,23 @@ extension Localization {
         "Your coach has a tip. See it in the Coach tab.": "Votre coach a un conseil. Voyez-le dans l’onglet Coach.",
         "Your last reps got shallow. Keep the depth to the end.": "Vos dernières reps manquaient d’amplitude. Gardez-la jusqu’au bout.",
         "Zombie Groans": "Grognements de zombies",
+        "Drill Coach": "Sergent instructeur",
+        "Final Warning": "Dernier avertissement",
+        "He talks you out of bed. On loop.": "Il vous sort du lit en parlant. En boucle.",
+        "Her voice": "Voix féminine",
+        "His voice": "Voix masculine",
+        "Lazy Head": "Flemmard",
+        "Rise and Shine": "Debout, champion",
+        "She talks you out of bed. On loop.": "Elle vous sort du lit en parlant. En boucle.",
+        "Sleepyhead": "Gros dormeur",
+        "The Butler": "Le majordome",
     ]
 }
 
 // MARK: - Deutsch
 extension Localization {
     static let de: [String: String] = [
-        "Done": "Fertig", "Cancel": "Abbrechen", "Delete": "Löschen",
+        "Done": "Fertig", "Delete": "Löschen",
         "Finish": "Beenden",
         "Close": "Schließen", "Send": "Senden", "Share": "Teilen",
         "Settings": "Einstellungen", "Stats": "Statistiken", "Alarms": "Wecker",
@@ -1643,7 +1663,7 @@ extension Localization {
         "days completed": "Tage geschafft",
         "Once": "Einmal", "Every day": "Täglich", "Weekdays": "Werktags",
         "Beginner": "Anfänger", "Standard": "Standard", "Advanced": "Fortgeschritten",
-        "pushups": "Liegestütze",
+        "push-ups": "Liegestütze",
         "Time": "Uhrzeit", 
         "No days selected. Rings once, at the next time shown above.": "Keine Tage ausgewählt, klingelt einmal, zur nächsten oben angezeigten Uhrzeit.",
         "Rings weekly on the selected days only.": "Klingelt wöchentlich, nur an den ausgewählten Tagen.",
@@ -1910,7 +1930,7 @@ extension Localization {
         "Summer": "Sommer",
         "Sun's up. You too.": "Die Sonne ist auf. Du auch.",
         "Tap the music button to import a song from Files.": "Tippe auf den Musik-Button, um einen Song aus Dateien zu importieren.",
-        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it.": "Hintergrund, Farben und Feiertagsklänge wechseln mit der Saison. Fixiere eine zur Vorschau.",
+        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it, or pick Classic for a plain look with no animation.": "Hintergrund, Farben und Feiertagsklänge wechseln mit der Saison. Fixiere eine zur Vorschau. Oder wähle Klassisch für einen schlichten Look ohne Animation.",
         "Trending": "Beliebt",
         "Valentine's": "Valentinstag",
         "Wake up early": "Früh aufstehen",
@@ -2349,13 +2369,23 @@ extension Localization {
         "Your coach has a tip. See it in the Coach tab.": "Dein Coach hat einen Tipp. Schau im Coach-Tab nach.",
         "Your last reps got shallow. Keep the depth to the end.": "Deine letzten Wiederholungen wurden flacher. Halte die Tiefe bis zum Schluss.",
         "Zombie Groans": "Zombie-Stöhnen",
+        "Drill Coach": "Drill-Coach",
+        "Final Warning": "Letzte Warnung",
+        "He talks you out of bed. On loop.": "Er redet dich aus dem Bett. In Dauerschleife.",
+        "Her voice": "Ihre Stimme",
+        "His voice": "Seine Stimme",
+        "Lazy Head": "Faulpelz",
+        "Rise and Shine": "Raus aus den Federn",
+        "She talks you out of bed. On loop.": "Sie redet dich aus dem Bett. In Dauerschleife.",
+        "Sleepyhead": "Schlafmütze",
+        "The Butler": "Der Butler",
     ]
 }
 
 // MARK: - Português (BR)
 extension Localization {
     static let pt: [String: String] = [
-        "Done": "OK", "Cancel": "Cancelar", "Delete": "Apagar",
+        "Done": "OK", "Delete": "Apagar",
         "Finish": "Concluir",
         "Close": "Fechar", "Send": "Enviar", "Share": "Compartilhar",
         "Settings": "Ajustes", "Stats": "Estatísticas", "Alarms": "Alarmes",
@@ -2365,7 +2395,7 @@ extension Localization {
         "days completed": "dias completos",
         "Once": "Uma vez", "Every day": "Todos os dias", "Weekdays": "Dias úteis",
         "Beginner": "Iniciante", "Standard": "Padrão", "Advanced": "Avançado",
-        "pushups": "flexões",
+        "push-ups": "flexões",
         "Time": "Horário", 
         "No days selected. Rings once, at the next time shown above.": "Nenhum dia selecionado, toca uma vez, no próximo horário mostrado acima.",
         "Rings weekly on the selected days only.": "Toca semanalmente, somente nos dias selecionados.",
@@ -2632,7 +2662,7 @@ extension Localization {
         "Summer": "Verão",
         "Sun's up. You too.": "O sol nasceu. Você também.",
         "Tap the music button to import a song from Files.": "Toque no botão de música para importar uma música do app Arquivos.",
-        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it.": "O papel de parede, as cores e os sons festivos mudam com a estação. Fixe uma para ver.",
+        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it, or pick Classic for a plain look with no animation.": "O papel de parede, as cores e os sons festivos mudam com a estação. Fixe uma para ver. Ou escolha Clássico para um visual simples, sem animação.",
         "Trending": "Em alta",
         "Valentine's": "Dia dos Namorados",
         "Wake up early": "Acordar cedo",
@@ -3071,13 +3101,23 @@ extension Localization {
         "Your coach has a tip. See it in the Coach tab.": "Seu coach tem uma dica. Veja na aba Coach.",
         "Your last reps got shallow. Keep the depth to the end.": "Suas últimas reps ficaram rasas. Mantenha a profundidade até o fim.",
         "Zombie Groans": "Gemidos de Zumbi",
+        "Drill Coach": "Sargento",
+        "Final Warning": "Último aviso",
+        "He talks you out of bed. On loop.": "Ele tira você da cama na conversa. Em loop.",
+        "Her voice": "Voz dela",
+        "His voice": "Voz dele",
+        "Lazy Head": "Preguiçoso",
+        "Rise and Shine": "Acorda, campeão",
+        "She talks you out of bed. On loop.": "Ela tira você da cama na conversa. Em loop.",
+        "Sleepyhead": "Dorminhoco",
+        "The Butler": "O mordomo",
     ]
 }
 
 // MARK: - 中文(简体)
 extension Localization {
     static let zh: [String: String] = [
-        "Done": "完成", "Cancel": "取消", "Delete": "删除",
+        "Done": "完成", "Delete": "删除",
         "Finish": "结束",
         "Close": "关闭", "Send": "发送", "Share": "分享",
         "Settings": "设置", "Stats": "统计", "Alarms": "闹钟",
@@ -3087,7 +3127,7 @@ extension Localization {
         "days completed": "完成天数",
         "Once": "一次", "Every day": "每天", "Weekdays": "工作日",
         "Beginner": "初级", "Standard": "标准", "Advanced": "高级",
-        "pushups": "个俯卧撑",
+        "push-ups": "个俯卧撑",
         "Time": "时间", 
         "No days selected. Rings once, at the next time shown above.": "未选择任何日期，只响一次,在上面显示的下一个时间。",
         "Rings weekly on the selected days only.": "每周仅在选中的日期响铃。",
@@ -3354,7 +3394,7 @@ extension Localization {
         "Summer": "夏天",
         "Sun's up. You too.": "太阳升起了，你也该起了。",
         "Tap the music button to import a song from Files.": "点击音乐按钮从\"文件\"导入歌曲。",
-        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it.": "壁纸、配色和节日铃声随季节变化。固定一个季节即可预览。",
+        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it, or pick Classic for a plain look with no animation.": "壁纸、配色和节日铃声随季节变化。固定一个季节即可预览。也可以选择“经典”，使用无动画的简洁外观。",
         "Trending": "热门",
         "Valentine's": "情人节",
         "Wake up early": "早起",
@@ -3793,13 +3833,23 @@ extension Localization {
         "Your coach has a tip. See it in the Coach tab.": "教练有条建议,去“教练”标签页看看。",
         "Your last reps got shallow. Keep the depth to the end.": "最后几个变浅了。幅度要保持到最后。",
         "Zombie Groans": "僵尸低吼",
+        "Drill Coach": "魔鬼教官",
+        "Final Warning": "最后警告",
+        "He talks you out of bed. On loop.": "他用说的把你叫起床，循环播放。",
+        "Her voice": "女声",
+        "His voice": "男声",
+        "Lazy Head": "大懒鬼",
+        "Rise and Shine": "起床啦，冠军",
+        "She talks you out of bed. On loop.": "她用说的把你叫起床，循环播放。",
+        "Sleepyhead": "小懒虫",
+        "The Butler": "管家",
     ]
 }
 
 // MARK: - 日本語
 extension Localization {
     static let ja: [String: String] = [
-        "Done": "完了", "Cancel": "キャンセル", "Delete": "削除",
+        "Done": "完了", "Delete": "削除",
         "Finish": "終了",
         "Close": "閉じる", "Send": "送信", "Share": "共有",
         "Settings": "設定", "Stats": "統計", "Alarms": "アラーム",
@@ -3809,7 +3859,7 @@ extension Localization {
         "days completed": "達成日数",
         "Once": "1回のみ", "Every day": "毎日", "Weekdays": "平日",
         "Beginner": "初級", "Standard": "標準", "Advanced": "上級",
-        "pushups": "回の腕立て",
+        "push-ups": "回の腕立て",
         "Time": "時刻", 
         "No days selected. Rings once, at the next time shown above.": "曜日未選択、上に表示された次の時刻に1回だけ鳴ります。",
         "Rings weekly on the selected days only.": "選択した曜日のみ、毎週鳴ります。",
@@ -4076,7 +4126,7 @@ extension Localization {
         "Summer": "夏",
         "Sun's up. You too.": "太陽が昇った。あなたも。",
         "Tap the music button to import a song from Files.": "音楽ボタンをタップして「ファイル」から曲を読み込みます。",
-        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it.": "壁紙、色、季節のサウンドは季節に合わせて変わります。固定するとプレビューできます。",
+        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it, or pick Classic for a plain look with no animation.": "壁紙、色、季節のサウンドは季節に合わせて変わります。固定するとプレビューできます。「クラシック」を選ぶと、アニメーションなしのシンプルな見た目になります。",
         "Trending": "人気",
         "Valentine's": "バレンタイン",
         "Wake up early": "早起き",
@@ -4515,13 +4565,23 @@ extension Localization {
         "Your coach has a tip. See it in the Coach tab.": "コーチからアドバイスがあります。「コーチ」タブで見られます。",
         "Your last reps got shallow. Keep the depth to the end.": "終盤は浅くなっていました。最後まで深さをキープしましょう。",
         "Zombie Groans": "ゾンビのうめき声",
+        "Drill Coach": "鬼コーチ",
+        "Final Warning": "最後の警告",
+        "He talks you out of bed. On loop.": "彼の声で起こします。ループ再生。",
+        "Her voice": "女性の声",
+        "His voice": "男性の声",
+        "Lazy Head": "なまけもの",
+        "Rise and Shine": "起きろ、チャンプ",
+        "She talks you out of bed. On loop.": "彼女の声で起こします。ループ再生。",
+        "Sleepyhead": "おねぼうさん",
+        "The Butler": "執事",
     ]
 }
 // MARK: - हिन्दी
 extension Localization {
     static let hi: [String: String] = [
         // Common
-        "Done": "हो गया", "Cancel": "रद्द करें", "Delete": "हटाएँ",
+        "Done": "हो गया", "Delete": "हटाएँ",
         "Finish": "ख़त्म करें",
         "Close": "बंद करें", "Send": "भेजें", "Share": "साझा करें",
         "Settings": "सेटिंग्स", "Stats": "आँकड़े", "Alarms": "अलार्म",
@@ -4532,7 +4592,7 @@ extension Localization {
         "days completed": "पूरे किए दिन",
         "Once": "एक बार", "Every day": "हर दिन", "Weekdays": "कार्यदिवस",
         "Beginner": "शुरुआती", "Standard": "सामान्य", "Advanced": "उन्नत",
-        "pushups": "पुशअप",
+        "push-ups": "पुशअप",
         // Add / edit alarm
         "Time": "समय", 
         "No days selected. Rings once, at the next time shown above.": "कोई दिन चुना नहीं गया, ऊपर दिखाए अगले समय पर एक बार बजेगा।",
@@ -4813,7 +4873,7 @@ extension Localization {
         "Summer": "गर्मी",
         "Sun's up. You too.": "सूरज उग गया। आप भी उठो।",
         "Tap the music button to import a song from Files.": "Files से गाना इम्पोर्ट करने के लिए संगीत बटन दबाएँ।",
-        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it.": "वॉलपेपर, रंग और त्योहारी आवाज़ें मौसम के साथ बदलती हैं। पूर्वावलोकन के लिए एक को पिन करें।",
+        "The wallpaper, colours and holiday sounds change with the season. Pin one to preview it, or pick Classic for a plain look with no animation.": "वॉलपेपर, रंग और त्योहारी आवाज़ें मौसम के साथ बदलती हैं। पूर्वावलोकन के लिए एक को पिन करें। या बिना एनीमेशन के सादे लुक के लिए क्लासिक चुनें।",
         "Trending": "ट्रेंडिंग",
         "Valentine's": "वैलेंटाइन",
         "Wake up early": "जल्दी उठना",
@@ -5252,5 +5312,15 @@ extension Localization {
         "Your coach has a tip. See it in the Coach tab.": "आपके कोच के पास एक टिप है। कोच टैब में देखें।",
         "Your last reps got shallow. Keep the depth to the end.": "आख़िरी रेप कम गहरे हो गए। आख़िर तक डेप्थ बनाए रखें।",
         "Zombie Groans": "ज़ॉम्बी की कराहें",
+        "Drill Coach": "सख़्त कोच",
+        "Final Warning": "आख़िरी चेतावनी",
+        "He talks you out of bed. On loop.": "वह बोल-बोलकर आपको बिस्तर से उठाता है। लूप में।",
+        "Her voice": "महिला आवाज़",
+        "His voice": "पुरुष आवाज़",
+        "Lazy Head": "आलसी",
+        "Rise and Shine": "उठो, चैंपियन",
+        "She talks you out of bed. On loop.": "वह बोल-बोलकर आपको बिस्तर से उठाती है। लूप में।",
+        "Sleepyhead": "नींद के मारे",
+        "The Butler": "बटलर",
     ]
 }

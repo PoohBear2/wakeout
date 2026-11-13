@@ -104,10 +104,10 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// Lower-case plural for sentences, e.g. "Do 10 pushups".
+    /// Lower-case plural for sentences, e.g. "Do 10 push-ups".
     var noun: String {
         switch self {
-        case .pushup:      return L("pushups")
+        case .pushup:      return L("push-ups")
         case .squat:       return L("squats")
         case .jumpingJack: return L("jumping jacks")
         case .plank:       return L("plank")

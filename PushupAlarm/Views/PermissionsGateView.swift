@@ -23,6 +23,10 @@ final class PermissionsChecker: ObservableObject {
     /// foreground activation (including returning from Settings or from a
     /// system permission alert).
     func refresh() async {
+        #if DEBUG
+        // Screenshot runs: the Simulator has no AlarmKit grant to give.
+        if UserDefaults.standard.bool(forKey: "debugShowcase") { camera = true; alarms = true; return }
+        #endif
         camera = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
         alarms = Self.alarmKitAuthorized
     }

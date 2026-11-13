@@ -40,6 +40,35 @@ struct SetAlarmView: View {
     /// The free-tier limit was hit at save time (see `save`).
     @State private var showingLimitPaywall = false
 
+    /// Everything the editor can change, in one comparable value — taken
+    /// when the editor opens, and again when it closes, to tell whether the
+    /// user edited anything.
+    private struct Snapshot: Equatable {
+        var hour: Int, minute: Int
+        var repeatDays: Set<Weekday>
+        var difficulty: Difficulty
+        var exercise: Exercise
+        var surprise: Bool
+        var wakeCheckMinutes: Int
+        var pushupCount: Int
+        var soundID: String
+        var label: String
+        var gentleWakeSeconds: Int
+    }
+
+    /// The editor's values as it opened.
+    private let opened: Snapshot
+
+    private var snapshot: Snapshot {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: time)
+        return Snapshot(hour: comps.hour ?? 7, minute: comps.minute ?? 0,
+                        repeatDays: repeatDays, difficulty: difficulty, exercise: exercise,
+                        surprise: surprise, wakeCheckMinutes: wakeCheckMinutes,
+                        pushupCount: pushupCount, soundID: soundID,
+                        label: label.trimmingCharacters(in: .whitespacesAndNewlines),
+                        gentleWakeSeconds: gentleWakeSeconds)
+    }
+
     /// Quick-pick emoji for the label. Seasonal first.
     private var labelEmoji: [String] {
         [season.emoji, "🐥", "☀️", "💪", "🔥", "☕️", "🏃", "📚", "🧘", "🎯"]
@@ -79,6 +108,15 @@ struct SetAlarmView: View {
         _soundID = State(initialValue: AlarmSound.resolve(existing?.sound).id)
         _label = State(initialValue: existing?.label ?? "")
         _gentleWakeSeconds = State(initialValue: existing?.gentleWakeSeconds ?? 0)
+        opened = Snapshot(hour: comps.hour ?? 7, minute: comps.minute ?? 0,
+                          repeatDays: existing?.repeatDays ?? [], difficulty: tier,
+                          exercise: startExercise,
+                          surprise: presetExercise == nil && (existing?.surprise ?? false),
+                          wakeCheckMinutes: existing?.wakeCheckMinutes ?? 0,
+                          pushupCount: amount,
+                          soundID: AlarmSound.resolve(existing?.sound).id,
+                          label: (existing?.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                          gentleWakeSeconds: existing?.gentleWakeSeconds ?? 0)
     }
 
     var body: some View {
@@ -119,11 +157,14 @@ struct SetAlarmView: View {
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
+                    Button {
+                        saveEditsOnClose()
+                        dismiss()
+                    } label: {
                         Image(systemName: "xmark")
                             .font(.body.weight(.semibold))
                     }
-                    .accessibilityLabel(L("Cancel"))
+                    .accessibilityLabel(L("Close"))
                 }
             }
             .onChange(of: difficulty) { _, newValue in
@@ -137,6 +178,10 @@ struct SetAlarmView: View {
             .sheet(isPresented: $showingLimitPaywall) { PaywallView(context: .secondAlarm) }
             .sheet(item: $paywall) { PaywallView(context: $0) }
         }
+        // On the NavigationStack, not its content: this fires only when the
+        // whole editor goes away (X, or the sheet swiped down) — not when a
+        // picker is pushed on top.
+        .onDisappear { saveEditsOnClose() }
     }
 
     // MARK: - Cards
@@ -472,24 +517,24 @@ struct SetAlarmView: View {
 
     // MARK: - Save
 
+    /// Closing the editor keeps the edits: an EXISTING alarm that was
+    /// changed is saved whether the user taps "Save changes", taps X, or
+    /// swipes the sheet away. (A new alarm is only created by "Set alarm" —
+    /// closing an Add screen adds nothing.) An alarm that wasn't touched is
+    /// left exactly as it is, so opening and closing the editor never
+    /// switches a turned-off alarm back on.
+    private func saveEditsOnClose() {
+        guard existing != nil, !didSave, snapshot != opened else { return }
+        didSave = true
+        RingtonePlayer.shared.stopPreview()
+        store.update(draft())
+    }
+
     private func save() {
         guard !didSave else { return }
         didSave = true
         RingtonePlayer.shared.stopPreview()
-        let comps = Calendar.current.dateComponents([.hour, .minute], from: time)
-        var alarm = existing ?? Alarm(hour: comps.hour ?? 7, minute: comps.minute ?? 0)
-        alarm.hour = comps.hour ?? 7
-        alarm.minute = comps.minute ?? 0
-        alarm.repeatDays = repeatDays
-        alarm.difficulty = difficulty
-        alarm.exercise = exercise
-        alarm.surprise = surprise && !storeManager.isSurpriseLocked
-        alarm.wakeCheckMinutes = storeManager.isWakeCheckLocked ? 0 : wakeCheckMinutes
-        alarm.pushupCount = pushupCount
-        alarm.sound = soundID
-        alarm.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        alarm.gentleWakeSeconds = gentleWakeSeconds
-        alarm.isEnabled = true
+        let alarm = draft()
 
         if existing == nil {
             // Re-check the free-tier limit at save time — the + button checks
@@ -507,6 +552,25 @@ struct SetAlarmView: View {
             store.update(alarm)
         }
         dismiss()
+    }
+
+    /// The alarm as the editor currently describes it (switched on).
+    private func draft() -> Alarm {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: time)
+        var alarm = existing ?? Alarm(hour: comps.hour ?? 7, minute: comps.minute ?? 0)
+        alarm.hour = comps.hour ?? 7
+        alarm.minute = comps.minute ?? 0
+        alarm.repeatDays = repeatDays
+        alarm.difficulty = difficulty
+        alarm.exercise = exercise
+        alarm.surprise = surprise && !storeManager.isSurpriseLocked
+        alarm.wakeCheckMinutes = storeManager.isWakeCheckLocked ? 0 : wakeCheckMinutes
+        alarm.pushupCount = pushupCount
+        alarm.sound = soundID
+        alarm.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        alarm.gentleWakeSeconds = gentleWakeSeconds
+        alarm.isEnabled = true
+        return alarm
     }
 }
 

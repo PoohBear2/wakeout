@@ -2,13 +2,14 @@ import SwiftUI
 
 /// Wakeout's shared design system — bubbly, bright, uncluttered.
 ///
-/// One indigo→violet brand accent, big rounded "bubble" cards with soft
+/// One pink→violet brand gradient (the app icon's), big rounded "bubble" cards with soft
 /// shadows, emoji and candy-coloured icon chips, heavy rounded numbers.
 /// Each exercise has its own colour (`Exercise.tint`); the AI Coach keeps
 /// its cyan "energy" orb.
 enum Theme {
-    /// Electric indigo — the cool end of the brand gradient.
-    static let indigo = Color(red: 0.46, green: 0.43, blue: 0.94)
+    /// The cool end of the brand gradient: the app icon's violet (#8F6BFF).
+    /// (Named for the indigo it replaced; used for tints, shadows and edges.)
+    static let indigo = Color(red: 0.561, green: 0.420, blue: 1.0)
     /// Violet — the warm end of the brand gradient.
     static let violet = Color(red: 0.65, green: 0.50, blue: 0.97)
     /// The single flat accent used app-wide.
@@ -22,9 +23,14 @@ enum Theme {
         Color(red: 0.02, green: 0.42, blue: 0.27),   // emerald — Amazing
     ]
 
+    /// Hot pink — the warm start of the brand gradient. Same two stops as
+    /// the app icon and the Classic look (`Season.classic`).
+    static let pink = Color(red: 1.0, green: 0.302, blue: 0.553)        // #FF4D8D
+    static let brandViolet = Color(red: 0.561, green: 0.420, blue: 1.0) // #8F6BFF
+
     /// Primary brand gradient — buttons, selected states, hero icons.
     static let gradient = LinearGradient(
-        colors: [indigo, violet],
+        colors: [pink, brandViolet],
         startPoint: .topLeading, endPoint: .bottomTrailing)
 
     /// Hairline edge for glass cards.
@@ -78,6 +84,10 @@ struct BrandHeader: View {
                 .scaledToFit()
                 .frame(width: logoSize, height: logoSize)
                 .clipShape(RoundedRectangle(cornerRadius: logoSize * 0.24, style: .continuous))
+                // The icon shares the brand gradient it usually sits on: a
+                // light rim keeps the tile from melting into the ground.
+                .overlay(RoundedRectangle(cornerRadius: logoSize * 0.24, style: .continuous)
+                    .strokeBorder(.white.opacity(0.45), lineWidth: max(1, logoSize * 0.035)))
             Text("Wakeout")
                 .font(font)
         }

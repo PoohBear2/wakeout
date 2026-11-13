@@ -38,6 +38,8 @@ final class RingtonePlayer: NSObject {
     /// Activate a `.playback` session so our audio plays over the ring/silent
     /// switch and continues in the background. Idempotent.
     private func activateSession() {
+        sessionRelease?.cancel()
+        sessionRelease = nil
         let session = AVAudioSession.sharedInstance()
         do {
             // .playback ignores the mute switch. .duckOthers quiets other audio
@@ -49,14 +51,38 @@ final class RingtonePlayer: NSObject {
         }
     }
 
-    /// Release the session only when nothing needs it.
+    private var isIdle: Bool { !isRinging && previewPlayer == nil && !previewSessionOpen }
+    private var sessionRelease: DispatchWorkItem?
+
+    /// Release the session only when nothing needs it — a moment LATER, and
+    /// OFF the main thread. `setActive(false)` is a blocking call, and it
+    /// blocks longest while audio is still running: the last rep's ding is
+    /// playing at the exact moment the alarm stops, so releasing the session
+    /// right there stalled the main thread just as the success screen
+    /// appeared (the Done button could not be pressed). Waiting a second
+    /// lets the ding finish; doing it on a background queue means even a
+    /// slow release never touches the UI.
     private func deactivateSessionIfIdle() {
-        guard !isRinging, previewPlayer == nil, !previewSessionOpen else { return }
-        do {
-            try AVAudioSession.sharedInstance()
-                .setActive(false, options: [.notifyOthersOnDeactivation])
-        } catch {
+        sessionRelease?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.isIdle else { return }
+                self.sessionRelease = nil
+                DispatchQueue.global(qos: .utility).async {
+                    try? AVAudioSession.sharedInstance()
+                        .setActive(false, options: [.notifyOthersOnDeactivation])
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            // Something started in the meantime (a new ring,
+                            // a preview): it needs the session back.
+                            if !self.isIdle { self.activateSession() }
+                        }
+                    }
+                }
+            }
         }
+        sessionRelease = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
     }
 
     // MARK: - Loud ringtone (the challenge's unstoppable ring)
@@ -185,7 +211,12 @@ final class RingtonePlayer: NSObject {
     func stopRinging() {
         unduckWorkItem?.cancel()
         unduckWorkItem = nil
-        ringPlayer?.stop()
+        if let player = ringPlayer {
+            // Silent at once; the (blocking) teardown happens off the main
+            // thread so the success screen is responsive immediately.
+            player.volume = 0
+            DispatchQueue.global(qos: .userInitiated).async { player.stop() }
+        }
         ringPlayer = nil
         isRinging = false
         ringStartedAt = nil

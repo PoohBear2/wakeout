@@ -407,7 +407,7 @@ private struct LookSettingsPage: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 BubbleHeader(emoji: "🎉", title: L("Season"),
-                             subtitle: L("The wallpaper, colours and holiday sounds change with the season. Pin one to preview it."))
+                             subtitle: L("The wallpaper, colours and holiday sounds change with the season. Pin one to preview it, or pick Classic for a plain look with no animation."))
                 LazyVGrid(columns: columns, spacing: 8) {
                     seasonButton("", "🗓️", L("Follow the calendar"))
                     ForEach(Season.allCases) { season in

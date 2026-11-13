@@ -4,7 +4,7 @@ import Foundation
 /// seasonal ones only appear in their season (see `Season.soundCategories`).
 enum SoundCategory: String, CaseIterable, Identifiable {
     // Always visible, in picker order.
-    case current, trending, `default`, loud, classic, nature, cheerful, calm, motivation, fun, religious
+    case current, trending, herVoice, hisVoice, `default`, loud, classic, nature, cheerful, calm, motivation, fun, religious
     // Seasonal shelves.
     case christmas, newYear, halloween, lunarNewYear, valentines, easter, spring, summer, autumn, winter
     // Imported from Files.
@@ -13,7 +13,7 @@ enum SoundCategory: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     static let yearRound: [SoundCategory] = [
-        .current, .trending, .default, .loud, .classic, .nature, .cheerful, .calm, .motivation, .fun, .religious,
+        .current, .trending, .herVoice, .hisVoice, .default, .loud, .classic, .nature, .cheerful, .calm, .motivation, .fun, .religious,
     ]
 
     /// The shelves on display for a season: Currently using, Trending, the
@@ -28,6 +28,8 @@ enum SoundCategory: String, CaseIterable, Identifiable {
         switch self {
         case .current:      return "🎧"
         case .trending:     return "💖"
+        case .herVoice:     return "💁‍♀️"
+        case .hisVoice:     return "🙋‍♂️"
         case .default:      return "🔔"
         case .loud:         return "📢"
         case .classic:      return "⏰"
@@ -55,6 +57,8 @@ enum SoundCategory: String, CaseIterable, Identifiable {
         switch self {
         case .current:      return L("Currently using")
         case .trending:     return L("Trending")
+        case .herVoice:     return L("Her voice")
+        case .hisVoice:     return L("His voice")
         case .default:      return L("Default")
         case .loud:         return L("Loud")
         case .classic:      return L("Classic")
@@ -81,6 +85,8 @@ enum SoundCategory: String, CaseIterable, Identifiable {
     /// A one-liner under the shelf title.
     var blurb: String {
         switch self {
+        case .herVoice:   return L("She talks you out of bed. On loop.")
+        case .hisVoice:   return L("He talks you out of bed. On loop.")
         case .loud:       return L("Absolutely diabolical. You WILL get up.")
         case .calm:       return L("Easy does it. Best with Gentle wake-up.")
         case .fun:        return L("For people who wake up laughing.")
@@ -144,6 +150,7 @@ struct AlarmSound: Identifiable, Hashable {
     static func trendingIDs(for season: Season) -> [String] {
         let seasonal: [String]
         switch season {
+        case .classic:      seasonal = []
         case .christmas:    seasonal = ["jingle_bells", "deck_the_halls", "sleigh_ride_bells", "we_wish_you"]
         case .newYear:      seasonal = ["auld_lang_syne", "countdown_fireworks", "champagne_pop"]
         case .halloween:    seasonal = ["mountain_king", "funeral_march", "witch_cackle", "haunted_music_box"]
@@ -259,6 +266,16 @@ struct AlarmSound: Identifiable, Hashable {
         AlarmSound(id: "pulse",   name: "Pulse",   fileName: "pulse.caf",  category: .default),
         AlarmSound(id: "sonar",   name: "Sonar",   fileName: "sonar.caf",  category: .default),
         AlarmSound(id: "dusk",    name: "Dusk",    fileName: "dusk.caf",   category: .calm, bedtimeOnly: true),
+
+        // Her voice / His voice — spoken wake-up calls, a run of lines on
+        // loop (English). Rendered by Scripts/make_voice_sounds.py; the
+        // lines themselves live there.
+        s("her_sleepyhead",     "Sleepyhead",               .herVoice),
+        s("her_lazy_head",      "Lazy Head",                .herVoice),
+        s("her_final_warning",  "Final Warning",            .herVoice),
+        s("his_rise_and_shine", "Rise and Shine",           .hisVoice),
+        s("his_drill_coach",    "Drill Coach",              .hisVoice),
+        s("his_butler",         "The Butler",               .hisVoice),
 
         // Loud — diabolical.
         s("air_raid_siren",   "Air Raid Siren",        .loud),
