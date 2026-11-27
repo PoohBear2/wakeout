@@ -17,6 +17,9 @@ struct DayTotal: Identifiable {
 /// this type so it can be swapped later.
 @MainActor
 final class StatsStore: ObservableObject {
+    /// The app's one stats store (see `AlarmStore.shared`).
+    static let shared = StatsStore()
+
     @Published private(set) var events: [AlarmEvent] = [] {
         didSet { derived = nil }
     }

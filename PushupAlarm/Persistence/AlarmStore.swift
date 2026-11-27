@@ -9,6 +9,11 @@ import Combine
 /// touching any UI code.
 @MainActor
 final class AlarmStore: ObservableObject {
+    /// The app's one store. Owned by the process, not by a view: the alarm
+    /// engine must be able to read the alarms in a launch that never builds
+    /// any UI (the lock-screen alert's intent runs in the background).
+    static let shared = AlarmStore()
+
     /// The current alarms, kept sorted by time. Read-only to the outside.
     @Published private(set) var alarms: [Alarm] = []
 

@@ -7,7 +7,6 @@ import UIKit
 /// A shareable card sits next to the title.
 struct StatsView: View {
     @EnvironmentObject private var stats: StatsStore
-    @EnvironmentObject private var storeManager: StoreManager
     @EnvironmentObject private var router: AppRouter
 
     @State private var shareImage: Image?
@@ -37,17 +36,12 @@ struct StatsView: View {
                         SummaryGrid()
                         ExerciseBreakdown()
                         TrendChart()
-                            .proLocked(storeManager.isStatsLocked, title: L("14-day trend")) {
-                                router.paywall = .stats
-                            }
                         CalendarHeatmap()
-                            .proLocked(storeManager.isStatsLocked, title: L("Your calendar")) {
-                                router.paywall = .stats
-                            }
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
+                .readableColumn()
             }
             .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)

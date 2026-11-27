@@ -6,32 +6,31 @@ import UniformTypeIdentifiers
 /// AND makes it the alarm's sound — there is no confirm step; go back when
 /// you've found the one.
 ///
-/// Shelves follow the season (`SoundCategory.visible(for:)`): in December
+/// Shelves follow the calendar (`Season.holidayShelves()`): in December
 /// the Christmas and New Year shelves sit right after Trending; in October
-/// it's Halloween. Sounds outside the Default shelf are Pro: a free user can
-/// still LISTEN to every one of them — tapping plays it and a small bar
-/// offers the unlock — it just doesn't become the alarm's sound.
+/// it's Halloween.
 struct SoundPickerView: View {
     @Binding var selectedID: String
-    @EnvironmentObject private var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
 
     private let season = Season.current
     @State private var category: SoundCategory = .trending
     @State private var previewingID: String?
-    @State private var showingPaywall = false
-    /// The Pro sound a free user is listening to right now.
-    @State private var sampling: AlarmSound?
     @State private var showingImporter = false
     @State private var importError: String?
+    /// A picked file is being checked and converted (off the main thread).
+    @State private var importing = false
     /// Bumps when a custom sound is imported/deleted so the shelf reloads.
     @State private var customVersion = 0
 
-    private var shelves: [SoundCategory] { SoundCategory.visible(for: season) }
+    /// The sounds follow the calendar, not the look: Christmas shelves in
+    /// December even on the Classic look (`season` only styles this screen).
+    private let today = Season.forDate(Date())
+    private var shelves: [SoundCategory] { SoundCategory.visible(holidays: Season.holidayShelves()) }
 
     private var rows: [AlarmSound] {
         _ = customVersion
-        return AlarmSound.sounds(in: category, season: season, selectedID: selectedID)
+        return AlarmSound.sounds(in: category, season: today, selectedID: selectedID)
     }
 
     var body: some View {
@@ -56,10 +55,13 @@ struct SoundPickerView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, 150)
+                    .readableColumn(Layout.narrowColumn)
                 }
             }
 
             bottomBar
+
+            if importing { importingCard }
         }
         .navigationTitle(L("Sound"))
         .navigationBarTitleDisplayMode(.inline)
@@ -71,10 +73,6 @@ struct SoundPickerView: View {
             let current = AlarmSound.resolve(selectedID)
             if current.id != AlarmSound.default.id, shelves.contains(current.category) {
                 category = current.category
-            } else if !storeManager.hasProFeatures {
-                // A free user starts on the shelf that is theirs; the rest
-                // of the library is one swipe away to browse and listen to.
-                category = .default
             }
         }
         .onDisappear {
@@ -88,25 +86,16 @@ struct SoundPickerView: View {
                 try? await Task.sleep(for: .milliseconds(400))
                 if previewingID != nil, !RingtonePlayer.shared.isPreviewing {
                     previewingID = nil
-                    sampling = nil
                 }
             }
         }
-        .sheet(isPresented: $showingPaywall) { PaywallView(context: .sound) }
         .fileImporter(isPresented: $showingImporter,
                       allowedContentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff],
                       allowsMultipleSelection: false) { result in
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                do {
-                    let sound = try AlarmSound.importCustom(from: url)
-                    customVersion += 1
-                    category = .myOwn
-                    pick(sound)
-                } catch {
-                    importError = error.localizedDescription
-                }
+                importPicked(url)
             case .failure(let error):
                 importError = error.localizedDescription
             }
@@ -163,11 +152,10 @@ struct SoundPickerView: View {
     }
 
     private func row(_ sound: AlarmSound) -> some View {
-        let locked = storeManager.isSoundLocked(sound)
         let selected = sound.id == selectedID
         let playing = previewingID == sound.id
         return Button {
-            if locked { sample(sound) } else { pick(sound) }
+            pick(sound)
         } label: {
             HStack(spacing: 14) {
                 ZStack {
@@ -184,13 +172,10 @@ struct SoundPickerView: View {
 
                 Text(sound.displayName)
                     .font(.body.weight(selected ? .bold : .medium))
-                    .foregroundStyle(locked ? .secondary : .primary)
+                    .foregroundStyle(.primary)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
-                if locked {
-                    if playing { PlayingBars(color: season.accent) }
-                    ProBadge()
-                } else if playing {
+                if playing {
                     PlayingBars(color: season.accent)
                 } else {
                     Image(systemName: "play.circle.fill")
@@ -232,7 +217,7 @@ struct SoundPickerView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button { importTapped() } label: {
+                Button { showingImporter = true } label: {
                     Label(L("Import a song"), systemImage: "plus")
                 }
                 .buttonStyle(BubbleButtonStyle(season: season, compact: true))
@@ -244,88 +229,86 @@ struct SoundPickerView: View {
         .bubbleCard()
     }
 
-    /// Bottom of the screen: the import bubble, and — while a free user is
-    /// listening to a Pro sound — one bar offering to unlock it.
+    /// Bottom of the screen: the import bubble.
     private var bottomBar: some View {
-        VStack(alignment: .trailing, spacing: 12) {
-            Button { importTapped() } label: {
-                Image(systemName: "music.note")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(season.accent)
-                    .frame(width: 52, height: 52)
-                    .background(Circle().fill(.white))
-                    .overlay(alignment: .topTrailing) {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.white, season.accent)
-                            .offset(x: 2, y: -2)
-                    }
-                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-            }
-            .accessibilityLabel(L("Import a song"))
-
-            if let sampling {
-                Button { showingPaywall = true } label: {
-                    HStack(spacing: 10) {
-                        PlayingBars(color: .white)
-                        Text(L("%@ is a Pro sound", sampling.displayName))
-                            .font(.subheadline.weight(.bold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                        Spacer(minLength: 4)
-                        Text(L("Unlock"))
-                            .font(.subheadline.weight(.heavy))
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(.white.opacity(0.25), in: Capsule())
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(season.gradient, in: Capsule())
-                    .shadow(color: season.accent.opacity(0.4), radius: 12, y: 5)
-                    .contentShape(Capsule())
+        Button { showingImporter = true } label: {
+            Image(systemName: "music.note")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(season.accent)
+                .frame(width: 52, height: 52)
+                .background(Circle().fill(.white))
+                .overlay(alignment: .topTrailing) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.white, season.accent)
+                        .offset(x: 2, y: -2)
                 }
-                .buttonStyle(.plain)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         }
+        .accessibilityLabel(L("Import a song"))
         .padding(.horizontal, 16)
         .padding(.bottom, 12)
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: sampling?.id)
+    }
+
+    /// Shown while a picked song is being checked and made alarm-ready.
+    private var importingCard: some View {
+        ZStack {
+            Color.black.opacity(0.25).ignoresSafeArea()
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.large)
+                Text(L("Importing…")).font(.headline)
+            }
+            .padding(28)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity)
     }
 
     // MARK: - Actions
 
+    /// Bring a picked file in. The importer decodes the whole song, checks
+    /// it can actually ring and evens out its loudness — seconds of work for
+    /// a long track, so it runs off the main thread behind a spinner. A file
+    /// that can't ring is refused HERE, with the reason, instead of becoming
+    /// an alarm nobody hears.
+    private func importPicked(_ url: URL) {
+        guard !importing else { return }
+        RingtonePlayer.shared.stopPreview()
+        previewingID = nil
+        withAnimation { importing = true }
+        Task.detached(priority: .userInitiated) {
+            let result = Result { try AlarmSound.importCustom(from: url) }
+            await MainActor.run {
+                withAnimation { importing = false }
+                switch result {
+                case .success(let sound):
+                    customVersion += 1
+                    category = .myOwn
+                    pick(sound)
+                case .failure(let error):
+                    importError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                }
+            }
+        }
+    }
+
     /// Tapping a sound makes it THE sound, and plays it. Tapping the one
     /// that's playing stops it.
     private func pick(_ sound: AlarmSound) {
-        sampling = nil
-        selectedID = sound.id
         if previewingID == sound.id {
+            selectedID = sound.id
             RingtonePlayer.shared.stopPreview()
             previewingID = nil
-        } else {
+        } else if RingtonePlayer.shared.preview(fileName: sound.fileName) {
+            selectedID = sound.id
             previewingID = sound.id
-            RingtonePlayer.shared.preview(fileName: sound.fileName)
-        }
-    }
-
-    /// A free user tapped a Pro sound: let them hear it (the selection is
-    /// untouched) and show the unlock bar.
-    private func sample(_ sound: AlarmSound) {
-        if previewingID == sound.id {
-            RingtonePlayer.shared.stopPreview()
+        } else {
+            // It will not play here, so it would not ring either: say so
+            // rather than set an alarm to a sound nobody will hear.
             previewingID = nil
-            sampling = nil
-        } else {
-            previewingID = sound.id
-            sampling = sound
-            RingtonePlayer.shared.preview(fileName: sound.fileName)
+            importError = L("That sound couldn't be played. Try importing it again.")
         }
-    }
-
-    /// Your own songs are a Pro feature.
-    private func importTapped() {
-        if storeManager.hasProFeatures { showingImporter = true } else { showingPaywall = true }
     }
 }
 

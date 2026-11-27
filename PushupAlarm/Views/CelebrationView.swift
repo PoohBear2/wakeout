@@ -60,7 +60,6 @@ struct CelebrationView: View {
         (UserDefaults.standard.string(forKey: "debugCelebrationOmit") ?? "").contains(k)
     }
     @Environment(\.requestReview) private var requestReview
-    @EnvironmentObject private var storeManager: StoreManager
     @EnvironmentObject private var stats: StatsStore
 
     var body: some View {
@@ -152,6 +151,7 @@ struct CelebrationView: View {
                 .buttonStyle(.plain)
             }
             .padding(24)
+            .readableColumn(Layout.narrowColumn)
         }
         .onAppear {
             #if DEBUG
@@ -207,12 +207,9 @@ struct CelebrationView: View {
     }
 
     /// The coach's verdict, right where the win is: the grade, the one tip,
-    /// and what went well. When the review is a Pro one, the card says a
-    /// tip is waiting instead — no paywall here; this is the user's moment.
+    /// and what went well.
     private func coachCard(_ report: FormReport) -> some View {
-        let locked = !report.tip.isPraise
-            && storeManager.isCoachLocked(reportsOnRecord: stats.formReports.count)
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 EnergyOrbView(size: 18)
                     .frame(width: 26, height: 26)
@@ -227,16 +224,9 @@ struct CelebrationView: View {
                     .padding(.horizontal, 10).padding(.vertical, 4)
                     .background(.white.opacity(0.22), in: Capsule())
             }
-            if locked {
-                Label(L("Your coach has a tip. See it in the Coach tab."),
-                      systemImage: "lock.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text(report.message)
-                    .font(.subheadline.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(report.message)
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
             if !report.wins.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(report.wins, id: \.self) { win in

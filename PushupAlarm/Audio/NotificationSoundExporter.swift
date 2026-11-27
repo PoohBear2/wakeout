@@ -33,7 +33,7 @@ enum NotificationSoundExporter {
         // name but different content gets a fresh export.
         let size = (try? FileManager.default.attributesOfItem(atPath: source.path)[.size] as? Int) ?? 0
         let stem = sound.isCustom
-            ? "custom-\(source.deletingPathExtension().lastPathComponent)-\(size)"
+            ? "custom2-\(source.deletingPathExtension().lastPathComponent)-\(size)"
             : (sound.fileName as NSString).deletingPathExtension
         let safeStem = stem.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
         let name = String(safeStem) + ".caf"
@@ -50,8 +50,11 @@ enum NotificationSoundExporter {
     }
 
     /// Decode `source` to 16-bit PCM and write it as a CAF, capped at
-    /// `maxSeconds`.
-    private static func export(from source: URL, to dest: URL) throws {
+    /// `maxSeconds` and peak-normalised (an import from before the importer
+    /// normalised them may be very quiet; a banner's sound has no volume
+    /// control of ours to make up for it). Throws rather than write a copy
+    /// with no audio in it — the caller then falls back to the Classic tone.
+    static func export(from source: URL, to dest: URL) throws {
         let input = try AVAudioFile(forReading: source)
         let format = input.processingFormat
         let frames = min(input.length, AVAudioFramePosition(format.sampleRate * maxSeconds))
@@ -60,6 +63,20 @@ enum NotificationSoundExporter {
             throw CocoaError(.fileReadCorruptFile)
         }
         try input.read(into: buffer, frameCount: AVAudioFrameCount(frames))
+        let got = Int(buffer.frameLength)
+        guard got > 0, let data = buffer.floatChannelData else { throw CocoaError(.fileReadCorruptFile) }
+
+        var peak: Float = 0
+        for c in 0..<Int(format.channelCount) {
+            for i in 0..<got { let v = abs(data[c][i]); if v.isFinite, v > peak { peak = v } }
+        }
+        guard peak >= SoundImporter.silencePeak else { throw CocoaError(.fileReadCorruptFile) }
+        let gain = min(SoundImporter.maxGain, SoundImporter.targetPeak / peak)
+        if abs(gain - 1) > 0.01 {
+            for c in 0..<Int(format.channelCount) {
+                for i in 0..<got { data[c][i] = max(-1, min(1, data[c][i] * gain)) }
+            }
+        }
 
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,

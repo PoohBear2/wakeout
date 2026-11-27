@@ -5,12 +5,9 @@ import SwiftUI
 /// Passing `existing` = nil creates a new alarm; passing an alarm edits it.
 ///
 /// Cards, top to bottom: time, repeat, the exercise (which move, how strict,
-/// how much), sound, gentle wake-up, wake-up check, label. Pro options carry
-/// a crown and open the paywall when a free user picks them; nothing else
-/// here asks for anything.
+/// how much), sound, wake-up check, label.
 struct SetAlarmView: View {
     @EnvironmentObject private var store: AlarmStore
-    @EnvironmentObject private var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
 
     let existing: Alarm?
@@ -27,18 +24,13 @@ struct SetAlarmView: View {
     @State private var wakeCheckMinutes: Int
     /// Reps, or seconds for a hold.
     @State private var pushupCount: Int
-    /// A Pro option was tapped by a free user.
-    @State private var paywall: PaywallContext?
     @State private var soundID: String
     @State private var label: String
-    @State private var gentleWakeSeconds: Int
     @State private var previewing = false
     /// Set on the first successful Save. During a main-thread hang the user's
     /// queued-up taps all replay at once when the thread recovers — without
     /// this guard, N queued Save taps created N alarms.
     @State private var didSave = false
-    /// The free-tier limit was hit at save time (see `save`).
-    @State private var showingLimitPaywall = false
 
     /// Everything the editor can change, in one comparable value — taken
     /// when the editor opens, and again when it closes, to tell whether the
@@ -53,7 +45,6 @@ struct SetAlarmView: View {
         var pushupCount: Int
         var soundID: String
         var label: String
-        var gentleWakeSeconds: Int
     }
 
     /// The editor's values as it opened.
@@ -65,8 +56,7 @@ struct SetAlarmView: View {
                         repeatDays: repeatDays, difficulty: difficulty, exercise: exercise,
                         surprise: surprise, wakeCheckMinutes: wakeCheckMinutes,
                         pushupCount: pushupCount, soundID: soundID,
-                        label: label.trimmingCharacters(in: .whitespacesAndNewlines),
-                        gentleWakeSeconds: gentleWakeSeconds)
+                        label: label.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Quick-pick emoji for the label. Seasonal first.
@@ -107,7 +97,6 @@ struct SetAlarmView: View {
         _pushupCount = State(initialValue: amount)
         _soundID = State(initialValue: AlarmSound.resolve(existing?.sound).id)
         _label = State(initialValue: existing?.label ?? "")
-        _gentleWakeSeconds = State(initialValue: existing?.gentleWakeSeconds ?? 0)
         opened = Snapshot(hour: comps.hour ?? 7, minute: comps.minute ?? 0,
                           repeatDays: existing?.repeatDays ?? [], difficulty: tier,
                           exercise: startExercise,
@@ -115,8 +104,7 @@ struct SetAlarmView: View {
                           wakeCheckMinutes: existing?.wakeCheckMinutes ?? 0,
                           pushupCount: amount,
                           soundID: AlarmSound.resolve(existing?.sound).id,
-                          label: (existing?.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                          gentleWakeSeconds: existing?.gentleWakeSeconds ?? 0)
+                          label: (existing?.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     var body: some View {
@@ -130,13 +118,13 @@ struct SetAlarmView: View {
                         repeatCard
                         challengeCard
                         soundCard
-                        gentleWakeCard
                         wakeCheckCard
                         labelCard
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .padding(.bottom, 110)
+                    .readableColumn(Layout.narrowColumn)
                 }
 
                 Button { save() } label: {
@@ -145,6 +133,8 @@ struct SetAlarmView: View {
                 .buttonStyle(BubbleButtonStyle(season: season))
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
+                .frame(maxWidth: Layout.narrowColumn)
+                .frame(maxWidth: .infinity)
                 .background(
                     LinearGradient(colors: [.clear, Color(.systemBackground).opacity(0.85)],
                                    startPoint: .top, endPoint: .bottom)
@@ -175,8 +165,6 @@ struct SetAlarmView: View {
                 pushupCount = newValue.defaultAmount(for: difficulty)
             }
             .onDisappear { RingtonePlayer.shared.stopPreview() }
-            .sheet(isPresented: $showingLimitPaywall) { PaywallView(context: .secondAlarm) }
-            .sheet(item: $paywall) { PaywallView(context: $0) }
         }
         // On the NavigationStack, not its content: this fires only when the
         // whole editor goes away (X, or the sheet swiped down) — not when a
@@ -339,14 +327,9 @@ struct SetAlarmView: View {
         VStack(spacing: 12) {
             HStack {
                 cardTitle("👀", L("Wake-up check"))
-                if storeManager.isWakeCheckLocked { ProBadge() }
                 Toggle("", isOn: Binding(
                     get: { wakeCheckMinutes > 0 },
                     set: { on in
-                        if on, storeManager.isWakeCheckLocked {
-                            paywall = .wakeCheck
-                            return
-                        }
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                             wakeCheckMinutes = on ? 5 : 0
                         }
@@ -441,47 +424,6 @@ struct SetAlarmView: View {
         }
     }
 
-    /// Gentle wake-up: the ring fades in from quiet to full. Off, or a
-    /// duration — the longer, the softer the first minute.
-    private var gentleWakeCard: some View {
-        VStack(spacing: 12) {
-            HStack {
-                cardTitle("🌅", L("Gentle wake-up"))
-                Toggle("", isOn: Binding(
-                    get: { gentleWakeSeconds > 0 },
-                    set: { on in
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                            gentleWakeSeconds = on ? 60 : 0
-                        }
-                    }))
-                .labelsHidden()
-                .tint(season.accent)
-            }
-            if gentleWakeSeconds > 0 {
-                HStack(spacing: 8) {
-                    ForEach([30, 60, 120, 300], id: \.self) { secs in
-                        let on = secs == gentleWakeSeconds
-                        Button {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { gentleWakeSeconds = secs }
-                        } label: {
-                            ChoicePill(title: secs < 60 ? L("%ds", secs) : L("%d min", secs / 60),
-                                       selected: on, season: season)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            Text(gentleWakeSeconds > 0
-                 ? L("Starts quiet and reaches full volume over %@. Applies once the challenge screen is up; the lock-screen alert rings at full volume.",
-                     gentleWakeSeconds < 60 ? L("%ds", gentleWakeSeconds) : L("%d min", gentleWakeSeconds / 60))
-                 : L("Full volume from the first beat."))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .bubbleCard()
-    }
-
     private var labelCard: some View {
         VStack(spacing: 12) {
             cardTitle("🏷️", L("Label"))
@@ -537,15 +479,6 @@ struct SetAlarmView: View {
         let alarm = draft()
 
         if existing == nil {
-            // Re-check the free-tier limit at save time — the + button checks
-            // it too, but replayed queued taps can race past that gate.
-            guard storeManager.canAddAlarm(currentCount: store.wakeAlarms.filter({ !$0.isQuick }).count) else {
-                // Don't silently drop the alarm: show why, and let a
-                // purchase made from the sheet save it on the next tap.
-                didSave = false
-                showingLimitPaywall = true
-                return
-            }
             store.add(alarm)
             Analytics.logOnce(.firstAlarmSet, ["reps": alarm.amount, "exercise": alarm.exercise.rawValue])
         } else {
@@ -563,26 +496,33 @@ struct SetAlarmView: View {
         alarm.repeatDays = repeatDays
         alarm.difficulty = difficulty
         alarm.exercise = exercise
-        alarm.surprise = surprise && !storeManager.isSurpriseLocked
-        alarm.wakeCheckMinutes = storeManager.isWakeCheckLocked ? 0 : wakeCheckMinutes
+        alarm.surprise = surprise
+        alarm.wakeCheckMinutes = wakeCheckMinutes
         alarm.pushupCount = pushupCount
         alarm.sound = soundID
         alarm.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        alarm.gentleWakeSeconds = gentleWakeSeconds
-        alarm.isEnabled = true
+        // A new alarm is on, and so is one whose time or days were just
+        // changed (that is setting an alarm). But an alarm that was OFF
+        // stays off when only its sound, label or exercise is edited —
+        // off is off until the user says otherwise.
+        if let existing {
+            let rescheduled = existing.hour != alarm.hour || existing.minute != alarm.minute
+                || existing.repeatDays != alarm.repeatDays
+            alarm.isEnabled = existing.isEnabled || rescheduled
+        } else {
+            alarm.isEnabled = true
+        }
         return alarm
     }
 }
 
 /// Choose the alarm's exercise: every move in the catalog, looping, grouped
 /// by what it wakes up — plus "Surprise me". Tapping a row selects it and
-/// goes back; a Pro row opens the paywall for a free user.
+/// goes back.
 struct ExercisePickerView: View {
     @Binding var exercise: Exercise
     @Binding var surprise: Bool
-    @EnvironmentObject private var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
-    @State private var showingPaywall = false
     private let season = Season.current
 
     var body: some View {
@@ -591,10 +531,8 @@ struct ExercisePickerView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     Button {
-                        if storeManager.isSurpriseLocked { showingPaywall = true } else {
-                            surprise = true
-                            dismiss()
-                        }
+                        surprise = true
+                        dismiss()
                     } label: {
                         row(icon: AnyView(
                                 Text("🎲").font(.system(size: 28))
@@ -602,7 +540,7 @@ struct ExercisePickerView: View {
                                     .background(season.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))),
                             title: L("Surprise me"),
                             subtitle: L("A different exercise every morning."),
-                            selected: surprise, locked: storeManager.isSurpriseLocked)
+                            selected: surprise)
                     }
                     .buttonStyle(.plain)
 
@@ -610,17 +548,14 @@ struct ExercisePickerView: View {
                         VStack(spacing: 10) {
                             BubbleHeader(emoji: group.emoji, title: group.title)
                             ForEach(Exercise.allCases.filter { $0.group == group }) { item in
-                                let locked = storeManager.isExerciseLocked(item)
                                 Button {
-                                    if locked { showingPaywall = true } else {
-                                        exercise = item
-                                        surprise = false
-                                        dismiss()
-                                    }
+                                    exercise = item
+                                    surprise = false
+                                    dismiss()
                                 } label: {
                                     row(icon: AnyView(ExerciseBadge(exercise: item, size: 56)),
                                         title: item.title, subtitle: item.tagline,
-                                        selected: !surprise && item == exercise, locked: locked)
+                                        selected: !surprise && item == exercise)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -629,15 +564,15 @@ struct ExercisePickerView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
+                .readableColumn(Layout.narrowColumn)
             }
         }
         .navigationTitle(L("Exercise"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .sheet(isPresented: $showingPaywall) { PaywallView(context: .exercise) }
     }
 
-    private func row(icon: AnyView, title: String, subtitle: String, selected: Bool, locked: Bool) -> some View {
+    private func row(icon: AnyView, title: String, subtitle: String, selected: Bool) -> some View {
         HStack(spacing: 14) {
             icon
             VStack(alignment: .leading, spacing: 2) {
@@ -649,9 +584,7 @@ struct ExercisePickerView: View {
                     .multilineTextAlignment(.leading)
             }
             Spacer(minLength: 8)
-            if locked {
-                ProBadge()
-            } else if selected {
+            if selected {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.title2)
                     .foregroundStyle(season.accent)

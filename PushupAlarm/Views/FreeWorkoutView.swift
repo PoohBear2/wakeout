@@ -7,26 +7,14 @@ import SwiftUI
 ///   • the amount is logged as a completed session, so it counts toward
 ///     totals, days completed and the daily streak;
 ///   • the celebration screen shows the new streak and total.
-///
-/// Free tier: the free exercises can be practised without limit. A Pro
-/// exercise can be TRIED a few times (`StoreManager.freeWorkoutLimit`); a
-/// try is spent on its first counted rep.
 struct FreeWorkoutView: View {
     var exercise: Exercise = .pushup
 
     @EnvironmentObject private var engine: AlarmEngine
     @EnvironmentObject private var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
-    @State private var spent = false
+    @State private var started = false
     @State private var celebration: CelebrationInfo?
-    /// Fixed when the camera opens, so the hint doesn't change mid-session.
-    @State private var trialNumber: Int?
-
-    /// "Free try 1 of 2" — only when a free user is trying a Pro exercise.
-    private var hint: String? {
-        guard let trialNumber else { return nil }
-        return L("Free try %d of %d", trialNumber, StoreManager.freeWorkoutLimit)
-    }
 
     var body: some View {
         Group {
@@ -38,10 +26,9 @@ struct FreeWorkoutView: View {
                     showsClose: true,
                     onFormReport: { engine.recordFormReport($0) },
                     isFreeWorkout: true,
-                    freeWorkoutHint: hint,
                     onFreeWorkoutFirstRep: {
-                        guard !spent else { return }
-                        spent = true
+                        guard !started else { return }
+                        started = true
                         storeManager.registerWorkoutStarted(exercise)
                     },
                     onFreeWorkoutFinished: { amount in
@@ -52,11 +39,6 @@ struct FreeWorkoutView: View {
                         }
                     }
                 )
-            }
-        }
-        .onAppear {
-            if trialNumber == nil, storeManager.isExerciseLocked(exercise) {
-                trialNumber = min(storeManager.freeWorkoutsUsed + 1, StoreManager.freeWorkoutLimit)
             }
         }
     }

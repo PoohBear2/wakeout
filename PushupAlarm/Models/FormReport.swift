@@ -406,9 +406,11 @@ enum FormCoach {
             d.add(.unevenDepth, min(20, max(0, range - 0.25) * 60), fires: range >= 0.45 && fade < 0.2)
             if range < 0.2 { wins.append(.evenDepth) }
         }
-        // Travel time (15→85% of the rep's range), so about 0.6 of the
-        // whole lowering: under 0.3 s is a drop, 0.6 s+ is controlled.
-        let fast = descent < 0.3
+        // Travel time (15→85% of the rep's range), so about half of the
+        // whole lowering: under 0.22 s (a lowering of well under half a
+        // second) is a drop, 0.6 s+ is controlled. A brisk half-second
+        // squat is brisk, not a fault.
+        let fast = descent < 0.22
         d.add(.tooFast, fast ? 15 : 0, fires: fast)
         if descent >= 0.6 { wins.append(.controlled) }
 
@@ -478,7 +480,9 @@ enum FormCoach {
         var wins: [FormWin] = []
         d.add(.comeUpHigher, min(25, max(0, 0.8 - peak) * 120), fires: peak < 0.7)
         if peak >= 0.8 { wins.append(.fullRange) }
-        d.add(.lowerSlowly, lowering < 0.3 ? 20 : 0, fires: lowering < 0.3)
+        // Travel time, as for the legs: a lowering of well under half a
+        // second is falling back; half a second is just not slow.
+        d.add(.lowerSlowly, lowering < 0.2 ? 20 : 0, fires: lowering < 0.2)
         if lowering >= 0.6 { wins.append(.controlled) }
         if reps.count >= minRepsForDepth {
             d.add(.fading, min(20, max(0, fade - 0.06) * 120), fires: fade >= 0.15)

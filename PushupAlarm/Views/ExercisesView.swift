@@ -5,12 +5,16 @@ import SwiftUI
 /// looping. Tap one to see how it's done, try it right now, or put it on
 /// your alarm.
 struct ExercisesView: View {
-    @EnvironmentObject private var storeManager: StoreManager
     @EnvironmentObject private var stats: StatsStore
     @State private var detail: Exercise?
 
     private let season = Season.current
-    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// Two cards across on a phone, three on an iPad (no group has more
+    /// than three, so every row is full or ends a group).
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: sizeClass == .regular ? 3 : 2)
+    }
 
     var body: some View {
         NavigationStack {
@@ -27,7 +31,6 @@ struct ExercisesView: View {
                                 ForEach(Exercise.allCases.filter { $0.group == group }) { exercise in
                                     Button { detail = exercise } label: {
                                         ExerciseCard(exercise: exercise,
-                                                     locked: storeManager.isExerciseLocked(exercise),
                                                      total: stats.totalsByExercise[exercise] ?? 0)
                                     }
                                     .buttonStyle(.plain)
@@ -38,26 +41,22 @@ struct ExercisesView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
+                .readableColumn(760)
             }
             .background(SeasonalBackdrop(season: Season.current))
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(item: $detail) { ExerciseDetailView(exercise: $0) }
+            .sheet(item: $detail) { ExerciseDetailView(exercise: $0).pageSheet() }
         }
     }
 }
 
 private struct ExerciseCard: View {
     let exercise: Exercise
-    let locked: Bool
     let total: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top) {
-                ExerciseBadge(exercise: exercise, size: 64)
-                Spacer()
-                if locked { ProBadge() }
-            }
+            ExerciseBadge(exercise: exercise, size: 64)
             Text(exercise.title)
                 .font(.headline.weight(.heavy))
                 .lineLimit(1)
@@ -86,11 +85,8 @@ private struct ExerciseCard: View {
 struct ExerciseDetailView: View {
     let exercise: Exercise
 
-    @EnvironmentObject private var storeManager: StoreManager
     @EnvironmentObject private var router: AppRouter
     @Environment(\.dismiss) private var dismiss
-
-    private var locked: Bool { storeManager.isExerciseLocked(exercise) }
 
     var body: some View {
         NavigationStack {
@@ -103,6 +99,7 @@ struct ExerciseDetailView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 150)
+                .readableColumn(Layout.narrowColumn)
             }
             .background(SeasonalBackdrop(subtle: true))
             .overlay(alignment: .bottom) { actions }
@@ -114,9 +111,6 @@ struct ExerciseDetailView: View {
                         Image(systemName: "xmark").font(.body.weight(.semibold))
                     }
                     .accessibilityLabel(L("Close"))
-                }
-                if locked {
-                    ToolbarItem(placement: .confirmationAction) { ProBadge() }
                 }
             }
         }
@@ -209,31 +203,24 @@ struct ExerciseDetailView: View {
                 dismiss()
                 // Let the sheet go before the full-screen cover comes up.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    router.startPractice(exercise, store: storeManager)
+                    router.practice = exercise
                 }
             } label: {
-                Text(practiceTitle)
+                Text(L("Try it now"))
             }
             .buttonStyle(BubbleButtonStyle())
 
             Button {
                 dismiss()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    if locked {
-                        router.paywall = .exercise
-                    } else {
-                        router.tab = .alarms
-                        router.alarmPreset = exercise
-                    }
+                    router.tab = .alarms
+                    router.alarmPreset = exercise
                 }
             } label: {
-                HStack(spacing: 6) {
-                    Text(L("Use for my alarm"))
-                    if locked { ProBadge(compact: true) }
-                }
-                .font(.subheadline.weight(.bold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                Text(L("Use for my alarm"))
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
@@ -241,21 +228,13 @@ struct ExerciseDetailView: View {
         .padding(.horizontal, 16)
         .padding(.top, 14)
         .padding(.bottom, 10)
+        .readableColumn(Layout.narrowColumn)
         .background(
             LinearGradient(colors: [.clear, Color(.systemBackground).opacity(0.92), Color(.systemBackground)],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         )
-    }
-
-    /// "Practise now" — or, for a Pro exercise a free user can still sample,
-    /// how many free tries are left.
-    private var practiceTitle: String {
-        guard locked else { return L("Try it now") }
-        let left = storeManager.freeWorkoutsRemaining
-        if left == 0 { return L("Unlock with Pro") }
-        return left == 1 ? L("Try it free (1 try left)") : L("Try it free (%d tries left)", left)
     }
 }
 

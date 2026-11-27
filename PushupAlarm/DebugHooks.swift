@@ -8,31 +8,80 @@ import SwiftUI
 ///     xcrun simctl launch booted com.jerryzhou.PushupAlarm \
 ///         -onboarded.v1 YES -debugSeed 1 -debugTab coach
 ///
-///   -onboarded.v1 YES          skip onboarding (it's an @AppStorage key)
+///   -onboarded.v1 YES          skip onboarding (it's an @AppStorage key).
+///                              On its own this now lands on the PAYWALL:
+///                              there is no free tier. Add -debugPro 1 (or
+///                              buy a plan with the local StoreKit file) to
+///                              get into the app.
 ///   -debugSeed 1               add an alarm, a week of sessions and reviews
 ///   -debugShowcase 1           App Store screenshot data: three alarms, a
 ///                              23-day streak, six weeks of sessions
 ///   -debugSeason <name>        pin a season (a `Season` raw value, e.g.
 ///                              classic), exactly as Settings → Look does
-///   -debugPro 1                behave as a Pro subscriber
+///   -debugPro 1                behave as a subscriber: the one way past the
+///                              paywall without a purchase (DEBUG only)
 ///   -debugTab <name>           alarms | exercises | coach | stats | settings
-///   -debugPaywall <context>    open the paywall (a `PaywallContext` raw value)
+///   -debugPaywall <context>    show the paywall whatever the entitlement
+///                              (onboarding | lapsed; anything else is
+///                              treated as onboarding)
 ///   -debugPractice <exercise>  start a practice session
 ///   -debugRing <exercise>      ring an alarm with that exercise right now
+///   -debugAlarmInMinutes <n>   add a REAL one-off alarm n minutes from now
+///                              (3 reps; -debugAlarmExercise picks the move)
+///                              so the system alarm → challenge path can be
+///                              watched end to end
+///   -debugRealarm <n>          after each of the next n rings ends, EDIT that
+///                              same debug alarm to the next minute and
+///                              switch it back on (-debugRealarmDelay <sec>
+///                              after the ring ends, default 3): the
+///                              "finish it, change it, it must ring again" path
 ///   -debugRingWakeCheck <min>  …with a wake-up check that many minutes out
-///   -debugRingGentle <sec>     …with gentle wake-up over that many seconds
+///   -debugStopIntentOnAlert <s> when a system alert is left ringing with the
+///                              app in the BACKGROUND, act s seconds later
+///                              exactly as the alert's stop control does
+///                              (the Simulator shows no alert to press):
+///                              the alert is stopped and the stop intent's
+///                              own code runs in the background
 ///   -debugTraceVolume 1        print the ring volume every 0.5 s
+///   -debugImportSound <path>   import that audio file exactly as the sound
+///                              picker does (the result is logged)
+///   -debugRingSound <id>       the sound for -debugRing / -debugAlarmInMinutes
+///                              ("imported" = the newest imported song)
 ///   -debugScreen <name>        editor | sounds | exercise | quick | picker
 ///   -debugWakeCheck <seconds>  start a wake-up check due in that many seconds
 ///   -debugLanguage <code>      pick a language exactly as the Settings
 ///                              picker does (en es fr de pt zh ja hi)
 ///   -debugSwitchLanguage <code> switch to it 4 s after launch, live
 ///   -simulatePose <mode>       good | sloppy | idle (see ExerciseDetector)
+///   -simulateFraming <cut>     noFeet | close | noHead: part of the synthetic
+///                              person is outside the picture (ExerciseDetector)
+///   -debugOnboardingTry <ex>   onboarding's "try it" challenge for an exercise
 ///
 /// NEVER pass the app's own storage keys (e.g. -appLanguage.v1) as launch
 /// arguments: an argument outranks the saved value on every read, so the
 /// in-app setting would appear stuck for as long as that process lives.
 enum DebugHooks {
+    private static var stoppedAlerts = Set<UUID>()
+
+    /// See `-debugStopIntentOnAlert`.
+    @MainActor
+    static func alertLeftRinging(_ id: UUID) {
+        let delay = UserDefaults.standard.double(forKey: "debugStopIntentOnAlert")
+        guard delay > 0, stoppedAlerts.insert(id).inserted else { return }
+        let task = UIApplication.shared.beginBackgroundTask()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            log("🧪 simulating the alert's stop control for \(id)")
+            #if canImport(AlarmKit)
+            if #available(iOS 26.0, *) {
+                AlarmKitScheduler.shared.stop(alarmID: id)
+                await RearmOnStopIntent.alertStopped(alarmID: id.uuidString)
+            }
+            #endif
+            UIApplication.shared.endBackgroundTask(task)
+        }
+    }
+
     /// Append a line to Documents/debug.log (and print it): the Simulator's
     /// stdout is not reliably readable from the command line, a file is.
     static func log(_ line: String) {
@@ -79,6 +128,14 @@ enum DebugHooks {
 
     static var forcePro: Bool { UserDefaults.standard.bool(forKey: "debugPro") }
 
+    /// `-debugPaywall <context>`: the root shows the paywall, as that context.
+    static var forcedPaywall: PaywallContext? {
+        string("debugPaywall").map { PaywallContext(rawValue: $0) ?? .onboarding }
+    }
+
+    private static var realarmsLeft = 0
+    private static var realarmWatch: Any?
+
     /// A sheet to open at launch, if asked for.
     static var screen: String? { string("debugScreen") }
 
@@ -108,17 +165,60 @@ enum DebugHooks {
         case "settings":  router.tab = .settings
         default: break
         }
-        if let raw = string("debugPaywall"), let context = PaywallContext(rawValue: raw) {
-            router.paywall = context
-        }
         if let raw = string("debugPractice"), let exercise = Exercise(rawValue: raw) {
             router.practice = exercise
+        }
+        if let path = string("debugImportSound") {
+            do {
+                let sound = try AlarmSound.importCustom(from: URL(fileURLWithPath: path))
+                log("🎵 imported \(sound.id)")
+            } catch {
+                log("🎵 import REFUSED: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+            }
+        }
+        let ringSound: String? = string("debugRingSound").map { $0 == "imported" ? (AlarmSound.custom.first?.id ?? "custom:none") : $0 }
+        let inMinutes = UserDefaults.standard.integer(forKey: "debugAlarmInMinutes")
+        if inMinutes > 0 {
+            let fire = Date().addingTimeInterval(TimeInterval(inMinutes * 60))
+            let c = Calendar.current.dateComponents([.hour, .minute], from: fire)
+            let exercise = Exercise(rawValue: string("debugAlarmExercise") ?? "") ?? .squat
+            var alarm = Alarm(hour: c.hour ?? 7, minute: c.minute ?? 0, difficulty: .beginner, exercise: exercise)
+            alarm.amount = exercise.kind == .hold ? 10 : 3
+            alarm.label = "🧪 Debug alarm"
+            if let ringSound { alarm.sound = ringSound }
+            store.add(alarm)
+            log("🧪 debug alarm \(alarm.id) added for \(c.hour ?? 0):\(String(format: "%02d", c.minute ?? 0))")
+        }
+        realarmsLeft = UserDefaults.standard.integer(forKey: "debugRealarm")
+        if realarmsLeft > 0 {
+            let delay = max(0.5, UserDefaults.standard.double(forKey: "debugRealarmDelay") == 0
+                            ? 3 : UserDefaults.standard.double(forKey: "debugRealarmDelay"))
+            var wasRinging = false
+            realarmWatch = engine.$ringingAlarm.sink { ringing in
+                defer { wasRinging = ringing != nil }
+                guard wasRinging, ringing == nil, realarmsLeft > 0 else { return }
+                realarmsLeft -= 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    guard var alarm = store.alarms.first(where: { $0.label == "🧪 Debug alarm" }) else {
+                        log("🧪 re-alarm: the debug alarm is gone"); return
+                    }
+                    // The next minute — or the one after, if that is only moments away.
+                    let fire = Date().addingTimeInterval(Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60) > 50 ? 70 : 60)
+                    let c = Calendar.current.dateComponents([.hour, .minute], from: fire)
+                    alarm.hour = c.hour ?? 7
+                    alarm.minute = c.minute ?? 0
+                    alarm.isEnabled = true
+                    store.update(alarm)
+                    log("🧪 re-alarm: \(alarm.id) edited to \(alarm.hour):\(String(format: "%02d", alarm.minute)), switched on")
+                }
+            }
         }
         if let raw = string("debugRing"), let exercise = Exercise(rawValue: raw) {
             var alarm = Alarm(hour: 7, minute: 0, difficulty: .standard, exercise: exercise)
             alarm.amount = exercise.kind == .hold ? 20 : min(6, exercise.defaultAmount(for: .standard))
             alarm.wakeCheckMinutes = UserDefaults.standard.integer(forKey: "debugRingWakeCheck")
-            alarm.gentleWakeSeconds = UserDefaults.standard.integer(forKey: "debugRingGentle")
+            if let ringSound { alarm.sound = ringSound }
+            log("🎵 debug ring with sound \(alarm.sound) → \(AlarmSound.resolve(alarm.sound).fileName); pro=\(StoreManager.shared.isPro)")
             engine.debugRing(alarm)
         }
         // `-debugConfirmAwakeAfter N`: answer "I'm up" N seconds after launch.
@@ -276,11 +376,11 @@ struct DebugScreenHost: ViewModifier {
     func body(content: Content) -> some View {
         content.sheet(isPresented: Binding(get: { showing != nil }, set: { if !$0 { showing = nil } })) {
             switch showing {
-            case "editor":   SetAlarmView(existing: nil)
-            case "sounds":   NavigationStack { SoundPickerView(selectedID: $soundID) }
-            case "exercise": ExerciseDetailView(exercise: Exercise(rawValue: UserDefaults.standard.string(forKey: "debugExercise") ?? "") ?? .plank)
+            case "editor":   SetAlarmView(existing: nil).pageSheet()
+            case "sounds":   NavigationStack { SoundPickerView(selectedID: $soundID) }.pageSheet()
+            case "exercise": ExerciseDetailView(exercise: Exercise(rawValue: UserDefaults.standard.string(forKey: "debugExercise") ?? "") ?? .plank).pageSheet()
             case "quick":    QuickAlarmSheet().presentationDetents([.height(430)])
-            case "picker":   NavigationStack { ExercisePickerView(exercise: $exercise, surprise: $surprise) }
+            case "picker":   NavigationStack { ExercisePickerView(exercise: $exercise, surprise: $surprise) }.pageSheet()
             default:         EmptyView()
             }
         }

@@ -16,7 +16,7 @@ effectively 160 extra keyword characters in the U.S. store.
 2. `No snooze. Rings on silent.` (lock screen alarm)
 3. `Your camera counts real reps` (challenge screen, silhouette)
 4. `Streaks that keep you honest` (stats)
-5. `First alarms free · 7-day Pro trial` (paywall)
+5. `One plan. Everything unlocked.` (paywall — no free trial, no free tier)
 
 ---
 
@@ -39,7 +39,7 @@ push,ups,workout,morning,fitness,exercise,habit,streak,loud,heavy,sleeper,motiva
 
 **Promotional text** (161/170)
 ```
-Your first alarms are free, every feature unlocked. Then 7 days of Pro free. The alarm only stops when your pushups are done — real reps, counted by your camera.
+The alarm only stops when your pushups are done — real reps, counted by your camera.
 ```
 
 
@@ -235,18 +235,15 @@ Replace the opening of the current description with:
 
 ```
 The pushup alarm clock with no snooze button. Wakeout keeps ringing until you finish
-your pushups — real reps, counted by your iPhone camera. Your first alarms are free.
+your pushups — real reps, counted by your iPhone camera.
 ```
 
 Keep the rest of the existing description; it's good. Add one line under PUSHUP ALARM PRO:
-`Yearly with a 7-day free trial, monthly, or pay once for Lifetime.`
+`Yearly or monthly subscription. No free trial.`
 
 ## What's New (next version)
 
 ```
-• 7-day free trial on Wakeout Pro Yearly, and a one-time Lifetime unlock
-• Your first alarms are free — with every Pro feature turned on
-• Clearer free-tier status so you always know where you stand
 • A rating prompt after a successful wake-up (tell us how it's going!)
 ```
 

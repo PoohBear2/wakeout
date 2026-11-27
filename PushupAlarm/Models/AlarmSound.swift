@@ -19,8 +19,14 @@ enum SoundCategory: String, CaseIterable, Identifiable {
     /// The shelves on display for a season: Currently using, Trending, the
     /// season's own shelves, then the rest, with My own last.
     static func visible(for season: Season) -> [SoundCategory] {
-        let seasonal = season.soundCategories
-        return [.current, .trending] + seasonal
+        visible(holidays: season.soundCategories)
+    }
+
+    /// The same, for an explicit set of holiday shelves. The pickers pass
+    /// `Season.holidayShelves()`: the sounds on offer rotate with the
+    /// calendar whatever look is pinned in Settings.
+    static func visible(holidays: [SoundCategory]) -> [SoundCategory] {
+        [.current, .trending] + holidays
             + yearRound.filter { $0 != .current && $0 != .trending } + [.myOwn]
     }
 
@@ -88,7 +94,7 @@ enum SoundCategory: String, CaseIterable, Identifiable {
         case .herVoice:   return L("She talks you out of bed. On loop.")
         case .hisVoice:   return L("He talks you out of bed. On loop.")
         case .loud:       return L("Absolutely diabolical. You WILL get up.")
-        case .calm:       return L("Easy does it. Best with Gentle wake-up.")
+        case .calm:       return L("Easy does it.")
         case .fun:        return L("For people who wake up laughing.")
         case .myOwn:      return L("Import any song or sound from Files.")
         case .trending:   return L("What everyone's waking up to this week.")
@@ -162,7 +168,7 @@ struct AlarmSound: Identifiable, Hashable {
         case .summer:       seasonal = ["beach_waves", "ice_cream_truck", "surf_guitar"]
         case .autumn:       seasonal = ["falling_leaves", "school_bell", "harvest_drums"]
         }
-        return seasonal + ["rooster_riot", "sunny_side_up", "air_raid_siren", "drumline", "cat_concert", "birds_at_dawn"]
+        return seasonal + ["ring_a_ling", "rooster_riot", "sunny_side_up", "air_raid_siren", "drumline", "cat_concert", "birds_at_dawn"]
     }
 
     // MARK: - Resolution
@@ -205,44 +211,39 @@ struct AlarmSound: Identifiable, Hashable {
         return dir
     }
 
-    /// Imports are copied in as-is; anything AVAudioPlayer can open.
-    /// Everything the user has imported, newest first.
+    /// Everything the user has imported, newest first. Every file in the
+    /// folder is listed whatever its extension: the importer only lets in
+    /// files it has proven playable (see `SoundImporter`), and a list that
+    /// filtered by extension used to hide — and so un-set — a perfectly
+    /// good `.m4r` or `.flac`.
     static var custom: [AlarmSound] {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(at: customDirectory,
-                                                      includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }
+                                                      includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+                                                      options: [.skipsHiddenFiles]) else { return [] }
         return items
-            .filter { ["m4a", "mp3", "wav", "aac", "caf", "aiff", "aif"].contains($0.pathExtension.lowercased()) }
+            .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false }
             .sorted { a, b in
                 let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 return da > db
             }
-            .map { url in
-                AlarmSound(id: customPrefix + url.lastPathComponent,
-                           name: url.deletingPathExtension().lastPathComponent,
-                           fileName: url.lastPathComponent,
-                           category: .myOwn)
-            }
+            .map(customSound(at:))
     }
 
-    /// Copy a picked file into the custom folder. Returns the new sound.
+    private static func customSound(at url: URL) -> AlarmSound {
+        AlarmSound(id: customPrefix + url.lastPathComponent,
+                   name: url.deletingPathExtension().lastPathComponent,
+                   fileName: url.lastPathComponent,
+                   category: .myOwn)
+    }
+
+    /// Bring a picked file into the custom folder: decoded, checked,
+    /// loudness-normalised and proven playable — or refused with a
+    /// `SoundImportError` that says why. Blocking; call off the main thread.
     @discardableResult
     static func importCustom(from source: URL) throws -> AlarmSound {
-        let accessing = source.startAccessingSecurityScopedResource()
-        defer { if accessing { source.stopAccessingSecurityScopedResource() } }
-        var name = source.lastPathComponent
-        var dest = customDirectory.appendingPathComponent(name)
-        var n = 2
-        while FileManager.default.fileExists(atPath: dest.path) {
-            name = "\(source.deletingPathExtension().lastPathComponent) \(n).\(source.pathExtension)"
-            dest = customDirectory.appendingPathComponent(name)
-            n += 1
-        }
-        try FileManager.default.copyItem(at: source, to: dest)
-        return AlarmSound(id: customPrefix + name,
-                          name: dest.deletingPathExtension().lastPathComponent,
-                          fileName: name, category: .myOwn)
+        customSound(at: try SoundImporter.importAudio(from: source, into: customDirectory))
     }
 
     static func deleteCustom(_ sound: AlarmSound) {
@@ -342,6 +343,7 @@ struct AlarmSound: Identifiable, Hashable {
         s("scream_alarm",     "Wake Up Scream",        .fun),
         s("wrong_answer",     "Wrong Answer Buzzer",   .fun),
         s("dial_tone_disco",  "Dial Tone Disco",       .fun),
+        s("ring_a_ling",      "Ring-a-Ling",           .fun),
 
         // Religious.
         s("church_bells",     "Church Bells",          .religious),

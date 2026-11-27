@@ -35,6 +35,7 @@ struct OnboardingDemoPage: View {
                     .strokeBorder(Theme.edge, lineWidth: 1))
                 .shadow(color: Theme.indigo.opacity(0.20), radius: 18, y: 8)
                 .padding(.horizontal, 4)
+                .frame(maxWidth: 640)
 
             // A FIXED-height slot for the step caption: the text swaps, the
             // layout never moves (a one-line vs two-line caption used to

@@ -92,7 +92,9 @@ the sound id, so changing an alarm's sound re-registers it on the next sync.
 
 ### Gentle wake-up (per alarm)
 `Alarm.gentleWakeSeconds` (0 = off; 30 s / 1 / 2 / 5 min in the editor). `RingtonePlayer`
-starts near-silent and `setVolume(1, fadeDuration:)`s to full; the ramp is measured from the
+starts near-silent and a quarter-second timer nudges the player along `RingVolume.level`, a
+curve that is even in decibels (so the ring keeps audibly growing for the whole ramp, instead
+of being at half volume a few seconds in); the ramp is measured from the
 first start, so the 2-second watchdog restarts resume mid-ramp rather than dropping back to
 quiet. Only the in-app ringer can fade — AlarmKit's lock-screen alert always rings at full
 system alarm volume (the editor says so).

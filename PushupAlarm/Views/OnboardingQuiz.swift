@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// The onboarding quiz's answers (Milestone 14), persisted so the first
-/// alarm, the "your plan" page and the paywall headline can use them.
+/// What onboarding learns about the user, persisted so nothing is asked
+/// twice: the goal drives what onboarding recommends, the "your plan"
+/// screen and the paywall headline; the wake time and the rest of the alarm
+/// (`OnboardingPlan`) become the first alarm once the user is in the app.
 enum OnboardingQuiz {
     enum Goal: String, CaseIterable, Identifiable {
         case stopSnoozing, getFit, consistency, energy
@@ -32,6 +34,22 @@ enum OnboardingQuiz {
             case .energy:       return L("Your high-energy-morning plan is ready")
             }
         }
+        /// The workout onboarding pre-selects (and marks "For you").
+        var recommendedExercise: Exercise {
+            switch self {
+            case .stopSnoozing: return .squat        // on your feet, out of bed
+            case .getFit:       return .pushup
+            case .consistency:  return .pushup
+            case .energy:       return .jumpingJack
+            }
+        }
+        /// The tier onboarding starts the amount at.
+        var recommendedDifficulty: Difficulty {
+            switch self {
+            case .stopSnoozing, .consistency: return .beginner   // easy to keep doing
+            case .getFit, .energy:            return .standard
+            }
+        }
         /// Suggested pushups for the first alarm.
         var suggestedReps: Int {
             switch self {
@@ -54,6 +72,31 @@ enum OnboardingQuiz {
             case .many: return L("5+ (every morning is a battle)")
             }
         }
+        var emoji: String {
+            switch self {
+            case .never: return "😌"
+            case .once: return "🙂"
+            case .few:  return "😴"
+            case .many: return "🥊"
+            }
+        }
+    }
+
+    // MARK: - What snoozing costs (arithmetic on the user's own answers)
+
+    /// One snooze, in minutes: the iPhone Clock's snooze length. The screens
+    /// that use the sums below say "9 min" next to them, so the user can see
+    /// exactly what was multiplied.
+    static let snoozeMinutes = 9
+
+    /// Minutes a week spent snoozing: snoozes a morning × 9 × alarm mornings.
+    static func snoozeMinutesPerWeek(_ snoozes: Snoozes, mornings: Int) -> Int {
+        snoozes.rawValue * snoozeMinutes * max(0, mornings)
+    }
+
+    /// The same over 52 weeks, in whole hours.
+    static func snoozeHoursPerYear(_ snoozes: Snoozes, mornings: Int) -> Int {
+        Int((Double(snoozeMinutesPerWeek(snoozes, mornings: mornings)) * 52 / 60).rounded())
     }
 
     static var goal: Goal? {
@@ -76,243 +119,111 @@ enum OnboardingQuiz {
         return date.formatted(date: .omitted, time: .shortened)
     }
 
-    static func save(wake: Date, snoozes: Snoozes, goal: Goal) {
+    /// Saved the moment each is answered, so the paywall and the alarm
+    /// editor can read them back.
+    static func saveGoal(_ goal: Goal) {
+        UserDefaults.standard.set(goal.rawValue, forKey: AppSettings.quizGoal)
+    }
+
+    static func saveSnoozes(_ snoozes: Snoozes) {
+        UserDefaults.standard.set(snoozes.rawValue, forKey: AppSettings.quizSnoozes)
+    }
+
+    static func saveWake(_ wake: Date) {
         let d = UserDefaults.standard
         let c = Calendar.current.dateComponents([.hour, .minute], from: wake)
         d.set(c.hour ?? 7, forKey: AppSettings.quizWakeHour)
         d.set(c.minute ?? 0, forKey: AppSettings.quizWakeMinute)
-        d.set(snoozes.rawValue, forKey: AppSettings.quizSnoozes)
-        d.set(goal.rawValue, forKey: AppSettings.quizGoal)
-        Analytics.log(.quizAnswered, ["wake_hour": c.hour ?? 7,
-                                      "snoozes": snoozes.rawValue,
-                                      "goal": goal.rawValue])
     }
 }
 
-// MARK: - Quiz pages
-
-/// "What time do you want to be up?"
-struct QuizWakeTimePage: View {
-    @Binding var wake: Date
-
-    var body: some View {
-        VStack(spacing: 22) {
-            Spacer()
-            Text("⏰").font(.system(size: 56))
-            Text(L("What time do you want to be up?"))
-                .font(.largeTitle.weight(.bold))
-                .tracking(-0.5)
-                .multilineTextAlignment(.center)
-            Text(L("This becomes your first alarm."))
-                .font(.body)
-                .foregroundStyle(.secondary)
-            DatePicker("", selection: $wake, displayedComponents: .hourAndMinute)
-                .datePickerStyle(.wheel)
-                .labelsHidden()
-                .frame(maxHeight: 190)
-                .glassCard(cornerRadius: 24)
-            Spacer()
-            Spacer()
-        }
-        .padding()
-    }
-}
-
-/// "How often do you hit snooze?"
-struct QuizSnoozePage: View {
-    @Binding var snoozes: OnboardingQuiz.Snoozes?
-
-    var body: some View {
-        QuizChoicePage(
-            emoji: "😴",
-            title: L("How many times do you hit snooze?"),
-            subtitle: L("Be honest — no one’s watching."),
-            options: OnboardingQuiz.Snoozes.allCases,
-            label: { $0.title },
-            selection: $snoozes)
-    }
-}
-
-/// "What's the goal?"
-struct QuizGoalPage: View {
-    @Binding var goal: OnboardingQuiz.Goal?
-
-    var body: some View {
-        QuizChoicePage(
-            emoji: "🎯",
-            title: L("What do you want out of this?"),
-            subtitle: L("We’ll shape your plan around it."),
-            options: OnboardingQuiz.Goal.allCases,
-            label: { $0.emoji + "  " + $0.title },
-            selection: $goal)
-    }
-}
-
-private struct QuizChoicePage<Option: Identifiable & Equatable>: View {
-    let emoji: String
-    let title: String
-    let subtitle: String
-    let options: [Option]
-    let label: (Option) -> String
-    @Binding var selection: Option?
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
-            Text(emoji).font(.system(size: 56))
-            Text(title)
-                .font(.title.weight(.bold))
-                .tracking(-0.5)
-                .multilineTextAlignment(.center)
-            Text(subtitle)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            VStack(spacing: 10) {
-                ForEach(options) { option in
-                    let on = selection == option
-                    Button {
-                        withAnimation(.easeOut(duration: 0.15)) { selection = option }
-                    } label: {
-                        HStack {
-                            Text(label(option))
-                                .font(.headline)
-                                .multilineTextAlignment(.leading)
-                            Spacer()
-                            Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(on ? Theme.accent : Color.secondary)
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 14)
-                        .frame(maxWidth: .infinity)
-                        .background(.ultraThinMaterial,
-                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(on ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.edge),
-                                          lineWidth: on ? 2 : 1))
-                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 8)
-            Spacer()
-            Spacer()
-        }
-        .padding()
-    }
-}
-
-// MARK: - "Building your plan"
-
-/// A few seconds of visible work, then the personalised plan. The pause is
-/// the point: it turns three taps into an investment, and the summary
-/// shows the user their own answers back before the offer.
-struct QuizPlanPage: View {
-    /// True while this page is on screen; the build animation runs then.
-    let active: Bool
-    let wake: Date
-    let snoozes: OnboardingQuiz.Snoozes?
-    let goal: OnboardingQuiz.Goal?
-    /// Fires once the plan is revealed (enables Continue).
-    var onReady: () -> Void
-
-    @State private var progress: Double = 0
-    @State private var step = 0
-    @State private var revealed = false
-
-    private let steps = [
-        L("Reading your answers…"),
-        L("Picking your first exercise…"),
-        L("Tuning the alarm…"),
-        L("Building your plan…"),
-    ]
-
-    var body: some View {
-        VStack(spacing: 22) {
-            Spacer()
-            if revealed {
-                plan.transition(.scale(scale: 0.96).combined(with: .opacity))
-            } else {
-                building.transition(.opacity)
-            }
-            Spacer()
-            Spacer()
-        }
-        .padding()
-        .task(id: active) { if active { await run() } }
+/// The alarm onboarding put together from the user's answers.
+///
+/// Saved when onboarding ends and turned into a real alarm the first time
+/// the user is INSIDE the app (`ContentView`), i.e. once they have an
+/// entitlement — not before: with a hard paywall, someone who never pays
+/// must not be left with a working alarm in an app they cannot open. Until
+/// then it personalises the paywall ("Up at 6:30 with 15 push-ups").
+struct OnboardingPlan: Equatable {
+    var hour: Int
+    var minute: Int
+    var repeatDays: Set<Weekday>
+    var exercise: Exercise
+    var difficulty: Difficulty
+    var amount: Int
+    var soundID: String
+    private enum Key {
+        static let days = "onboarding.plan.days"
+        static let exercise = "onboarding.plan.exercise"
+        static let difficulty = "onboarding.plan.difficulty"
+        static let amount = "onboarding.plan.amount"
+        static let sound = "onboarding.plan.sound"
+        static let pending = "onboarding.plan.pending"
     }
 
-    private var building: some View {
-        VStack(spacing: 20) {
-            ProgressView(value: progress)
-                .progressViewStyle(.linear)
-                .tint(Theme.accent)
-                .frame(maxWidth: 260)
-            Text(steps[min(step, steps.count - 1)])
-                .font(.headline)
-                .foregroundStyle(.secondary)
-                .contentTransition(.opacity)
-        }
+    /// The saved plan, whether or not its alarm has been made yet.
+    static var saved: OnboardingPlan? {
+        let d = UserDefaults.standard
+        guard let wake = OnboardingQuiz.wakeTime,
+              let exercise = d.string(forKey: Key.exercise).flatMap(Exercise.init(rawValue:)) else { return nil }
+        let days = (d.array(forKey: Key.days) as? [Int])?.compactMap(Weekday.init(rawValue:))
+        return OnboardingPlan(
+            hour: wake.hour, minute: wake.minute,
+            repeatDays: days.map(Set.init) ?? Set(Weekday.allCases), exercise: exercise,
+            difficulty: d.string(forKey: Key.difficulty).flatMap(Difficulty.init(rawValue:)) ?? .standard,
+            amount: d.integer(forKey: Key.amount),
+            soundID: d.string(forKey: Key.sound) ?? AlarmSound.default.id)
     }
 
-    private var plan: some View {
-        VStack(spacing: 18) {
-            Text("✅").font(.system(size: 56))
-            Text(goal?.paywallHeadline ?? L("Your plan is ready"))
-                .font(.title.weight(.bold))
-                .tracking(-0.5)
-                .multilineTextAlignment(.center)
-            VStack(spacing: 12) {
-                PlanRow(icon: "alarm.fill", title: L("Wake-up"),
-                        value: wake.formatted(date: .omitted, time: .shortened))
-                PlanRow(icon: "figure.strengthtraining.traditional", title: L("To turn it off"),
-                        value: Exercise.pushup.amountText(goal?.suggestedReps ?? 10))
-                PlanRow(icon: "hand.raised.fill", title: L("Snooze"),
-                        value: snoozeValue)
-            }
-            .padding(16)
-            .glassCard(cornerRadius: 22)
-            .padding(.horizontal, 8)
-            Text(L("You can change any of this later."))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
+    /// The plan whose alarm still has to be made, if any.
+    static var pending: OnboardingPlan? {
+        UserDefaults.standard.bool(forKey: Key.pending) ? saved : nil
     }
 
-    private var snoozeValue: String {
-        switch snoozes {
-        case nil, .never?:        return L("Off")
-        case .once?:              return L("Off — was 1×")
-        case .few?:               return L("Off — was 2–4×")
-        case .many?:              return L("Off — was 5+×")
-        }
+    func save() {
+        let d = UserDefaults.standard
+        d.set(hour, forKey: AppSettings.quizWakeHour)
+        d.set(minute, forKey: AppSettings.quizWakeMinute)
+        d.set(repeatDays.map(\.rawValue).sorted(), forKey: Key.days)
+        d.set(exercise.rawValue, forKey: Key.exercise)
+        d.set(difficulty.rawValue, forKey: Key.difficulty)
+        d.set(amount, forKey: Key.amount)
+        d.set(soundID, forKey: Key.sound)
+        d.set(true, forKey: Key.pending)
     }
 
-    @MainActor private func run() async {
-        guard !revealed else { return }
-        for i in 0..<steps.count {
-            step = i
-            withAnimation(.easeInOut(duration: 0.6)) { progress = Double(i + 1) / Double(steps.count) }
-            try? await Task.sleep(nanoseconds: 650_000_000)
-            if Task.isCancelled { return }
-        }
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.8)) { revealed = true }
-        Analytics.log(.planBuilt)
-        onReady()
+    static func clearPending() {
+        UserDefaults.standard.removeObject(forKey: Key.pending)
     }
-}
 
-private struct PlanRow: View {
-    let icon: String
-    let title: String
-    let value: String
-    var body: some View {
-        HStack(spacing: 12) {
-            IconChip(systemName: icon, size: 30)
-            Text(title).font(.subheadline)
-            Spacer()
-            Text(value).font(.subheadline.weight(.bold)).monospacedDigit()
-        }
+    /// The alarm the plan describes, switched on.
+    var alarm: Alarm {
+        Alarm(hour: hour, minute: minute,
+              repeatDays: repeatDays,
+              difficulty: difficulty,
+              pushupCount: amount,
+              exercise: exercise,
+              sound: soundID)
+    }
+
+    /// "6:30 AM" in the app's language.
+    var timeText: String { alarm.displayTime }
+    /// "15 push-ups" / "45 sec plank".
+    var challengeText: String { exercise.amountText(amount) }
+    /// "Every day" / "Weekdays" / "Mon Wed Fri".
+    var daysText: String { alarm.repeatSummary }
+    var soundName: String { AlarmSound.resolve(soundID).displayName }
+
+    /// "Your 6:30 AM alarm, 15 push-ups, Classic, is ready" — the plan
+    /// screen's and the paywall's line.
+    var readyLine: String {
+        L("Your %@ alarm, %@, %@, is ready", timeText, challengeText, soundName)
+    }
+
+    /// Hours a year this alarm takes back from snooze, by the user's own
+    /// answer (0 if they don't snooze, or never said).
+    var snoozeHoursPerYear: Int {
+        guard let snoozes = OnboardingQuiz.snoozes else { return 0 }
+        return OnboardingQuiz.snoozeHoursPerYear(snoozes, mornings: repeatDays.count)
     }
 }

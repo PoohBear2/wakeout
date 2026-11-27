@@ -37,9 +37,13 @@ final class RingtonePlayer: NSObject {
 
     /// Activate a `.playback` session so our audio plays over the ring/silent
     /// switch and continues in the background. Idempotent.
-    private func activateSession() {
+    /// Returns false when iOS refused the session (it does for an app that
+    /// tries to start audio from the background without leave to).
+    @discardableResult
+    private func activateSession() -> Bool {
         sessionRelease?.cancel()
         sessionRelease = nil
+        observeSessionEvents()
         let session = AVAudioSession.sharedInstance()
         do {
             // .playback ignores the mute switch. .duckOthers quiets other audio
@@ -47,9 +51,42 @@ final class RingtonePlayer: NSObject {
             // so the alarm owns the output route.
             try session.setCategory(.playback, mode: .default, options: [.duckOthers])
             try session.setActive(true)
+            return true
         } catch {
+            AlarmEngine.trace("audio session refused: \(error.localizedDescription)")
+            return false
         }
     }
+
+    private var sessionObservers: [NSObjectProtocol] = []
+
+    /// A phone call, Siri or another app's audio interrupts the ring; the
+    /// audio system itself can restart. The ring comes back the moment
+    /// either is over, rather than on the engine watchdog's next tick.
+    private func observeSessionEvents() {
+        guard sessionObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        sessionObservers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+                let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                guard raw == AVAudioSession.InterruptionType.ended.rawValue else { return }
+                MainActor.assumeIsolated { RingtonePlayer.shared.resumeAfterInterruption(rebuild: false) }
+            })
+        sessionObservers.append(center.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { RingtonePlayer.shared.resumeAfterInterruption(rebuild: true) }
+            })
+    }
+
+    private func resumeAfterInterruption(rebuild: Bool) {
+        guard isRinging, let request = ringRequest else { return }
+        AlarmEngine.trace("ring: resuming after \(rebuild ? "an audio reset" : "an interruption")")
+        if rebuild { ringPlayer = nil }   // players do not survive a reset
+        startRinging(fileName: request.fileName, calm: request.calm)
+    }
+
+    /// What the current ring was asked to play (nil when silent).
+    private var ringRequest: (fileName: String, calm: Bool)?
 
     private var isIdle: Bool { !isRinging && previewPlayer == nil && !previewSessionOpen }
     private var sessionRelease: DispatchWorkItem?
@@ -89,64 +126,115 @@ final class RingtonePlayer: NSObject {
 
     /// Start the loud, looping alarm tone using the given bundle file. Safe to
     /// call repeatedly (the sound is locked in for the duration of a ring).
-    /// `calm` is the bedtime alarm: the volume floor is lower (45 % instead
-    /// of 70 %) so a soft tone stays soft.
-    /// When the current ring (first) started — the gentle wake-up ramp is
-    /// measured from here, so a watchdog restart mid-ramp resumes at the
-    /// right loudness instead of dropping back to a whisper.
-    private var ringStartedAt: Date?
-    private var rampSeconds: TimeInterval = 0
-
-    /// `fadeIn` > 0 is Gentle wake-up: the tone starts near-silent and
-    /// ramps to full volume over that many seconds.
-    func startRinging(fileName: String = AlarmSound.default.fileName, calm: Bool = false,
-                      fadeIn: TimeInterval = 0) {
+    /// `calm` is the bedtime alarm: the iPhone's volume is held lower (45 %
+    /// instead of 75 %) so a soft tone stays soft.
+    ///
+    /// The ring is ALWAYS at full strength from its first instant, at one
+    /// fixed system volume that the buttons cannot move (see
+    /// `SystemVolume.lockForAlarm`). There is no fade-in anywhere.
+    ///
+    /// Returns whether the tone is ACTUALLY playing when this returns. The
+    /// engine relies on that: it only stands the system's own alarm down
+    /// once ours is confirmed audible (see `AlarmEngine.beginRinging`).
+    @discardableResult
+    func startRinging(fileName: String = AlarmSound.default.fileName, calm: Bool = false) -> Bool {
+        let level = calm ? SystemVolume.calmLevel : SystemVolume.alarmLevel
         // Re-assert rather than early-return on `isRinging`: if something (e.g.
         // the camera starting) silenced the player, this restarts it. No-op only
         // when audio is genuinely still playing.
-        if let player = ringPlayer, player.isPlaying { return }
-        if !isRinging || ringStartedAt == nil {
-            ringStartedAt = Date()
-            rampSeconds = fadeIn
+        if let player = ringPlayer, player.isPlaying {
+            // Hold the volume — on every call, including the watchdog's:
+            // cheap, and it re-arms the lock if anything dropped it.
+            SystemVolume.shared.lockForAlarm(at: level)
+            return true
         }
-        // Bring the media volume up so a phone left at 0 still rings — ONCE
-        // per (re)start, not on every watchdog tick: re-pinning the level
-        // every 2 s fought the hardware buttons for the whole challenge and
-        // is the kind of behaviour App Review flags. See SystemVolume.
-        SystemVolume.shared.boostForAlarm(to: calm ? 0.45 : 0.7)
         stopPreview()
-        activateSession()
-        guard let url = Self.url(forFile: fileName) ?? Self.url(forFile: AlarmSound.default.fileName) else {
-            return
+        let sessionUp = activateSession()
+        // The lock goes on BEFORE the first sample: the ring starts at its
+        // fixed level, not at whatever the phone was left on.
+        SystemVolume.shared.lockForAlarm(at: level)
+        // A player that was silenced (an interruption, the camera starting)
+        // is resumed where it was; otherwise the user's sound — or, if that
+        // file cannot be opened or will not start (a damaged or protected
+        // import), the Classic tone. An alarm NEVER rings in silence because
+        // of the file behind it.
+        var candidate: (AVAudioPlayer, String)?
+        if let player = ringPlayer, let file = ringingFile, ringRequest?.fileName == fileName {
+            candidate = (player, file)
         }
-        do {
-            let player = try AVAudioPlayer(contentsOf: url)
-            player.numberOfLoops = -1          // loop until stopped
-            player.prepareToPlay()
-            // Gentle wake-up: pick up the ramp where it left off.
-            let elapsed = Date().timeIntervalSince(ringStartedAt ?? Date())
-            if rampSeconds > 0, elapsed < rampSeconds {
-                let progress = Float(elapsed / rampSeconds)
-                player.volume = max(0.05, progress)
-                player.play()
-                player.setVolume(1.0, fadeDuration: rampSeconds - elapsed)
-            } else {
-                player.volume = 1.0
-                player.play()
+        if candidate == nil || !(candidate!.0.play()) {
+            candidate = Self.loopingPlayer(for: fileName)
+        }
+        guard let (player, played) = candidate, player.isPlaying || player.play() else {
+            AlarmEngine.trace("ring: could NOT start \(fileName) (session \(sessionUp ? "up" : "refused"))")
+            // Nothing is ringing: do not leave the phone's volume held, and
+            // do not claim a ring. The caller keeps the system alarm armed.
+            if !isRinging { SystemVolume.shared.restore() }
+            return false
+        }
+        ringRequest = (fileName, calm)
+        player.volume = (ducked ? Self.duckedVolume : 1) * compensation
+        ringPlayer = player
+        ringingFile = played
+        isRinging = true
+        AlarmEngine.trace("ring: playing \(played)\(played == fileName ? "" : " (FALLBACK for \(fileName))") "
+                          + String(format: "%.1fs loop, volume %.2f, started=%d",
+                                   player.duration, player.volume, player.isPlaying ? 1 : 0))
+        #if DEBUG
+        startVolumeTrace()
+        #endif
+        return player.isPlaying
+    }
+
+    /// Is the ring audible right now?
+    var isAudible: Bool { ringPlayer?.isPlaying ?? false }
+
+    // MARK: - Gain (rep-ding duck × volume-lock compensation)
+
+    /// Cancels a system volume that sits ABOVE the lock until the lock has
+    /// put it back (1 = nothing to cancel). See `VolumeLockPolicy`.
+    private var compensation: Float = 1
+    private var ducked = false
+
+    func setCompensation(_ gain: Float) {
+        guard gain != compensation else { return }
+        compensation = gain
+        // Applied at once, not faded: the whole point is to beat the press.
+        // (A duck fade in flight is simply cut to its end value.)
+        ringPlayer?.volume = (ducked ? Self.duckedVolume : 1) * gain
+    }
+
+    /// The file the ring is actually playing right now (nil when silent).
+    /// Differs from the requested one only when the fallback kicked in.
+    private(set) var ringingFile: String?
+
+    /// A looping player for `fileName` that is PROVEN to open and hold
+    /// audio, else one for the Classic tone. Returns the file it settled on.
+    private static func loopingPlayer(for fileName: String) -> (AVAudioPlayer, String)? {
+        var tried = Set<String>()
+        for candidate in [fileName, AlarmSound.default.fileName] where tried.insert(candidate).inserted {
+            guard let url = url(forFile: candidate) else {
+                AlarmEngine.trace("ring: \(candidate) not found")
+                continue
             }
-            ringPlayer = player
-            isRinging = true
-            #if DEBUG
-            startVolumeTrace()
-            #endif
-        } catch {
+            do {
+                let player = try AVAudioPlayer(contentsOf: url)
+                player.numberOfLoops = -1          // loop until stopped
+                guard player.duration > 0.02, player.prepareToPlay() else {
+                    AlarmEngine.trace("ring: \(candidate) opened but holds no playable audio")
+                    continue
+                }
+                return (player, candidate)
+            } catch {
+                AlarmEngine.trace("ring: \(candidate) failed to open: \(error.localizedDescription)")
+            }
         }
+        return nil
     }
 
     #if DEBUG
     /// `-debugTraceVolume 1`: print the ring player's volume every half
-    /// second, so the gentle wake-up ramp (and the dips for rep dings) can
-    /// be checked from the console.
+    /// second, so the dips for rep dings can be checked from the console.
     private var volumeTrace: Timer?
     private func startVolumeTrace() {
         guard UserDefaults.standard.bool(forKey: "debugTraceVolume"), volumeTrace == nil else { return }
@@ -156,8 +244,9 @@ final class RingtonePlayer: NSObject {
                 guard let self, let player = self.ringPlayer, self.isRinging else {
                     timer.invalidate(); self?.volumeTrace = nil; return
                 }
-                DebugHooks.log(String(format: "🔊 t=%5.1f volume=%.2f ramp=%.2f playing=%d",
-                             Date().timeIntervalSince(started), player.volume, self.rampLevel(), player.isPlaying ? 1 : 0))
+                DebugHooks.log(String(format: "🔊 t=%5.1f volume=%.2f system=%.2f playing=%d",
+                             Date().timeIntervalSince(started), player.volume,
+                             AVAudioSession.sharedInstance().outputVolume, player.isPlaying ? 1 : 0))
             }
         }
     }
@@ -166,51 +255,29 @@ final class RingtonePlayer: NSObject {
     /// Momentarily drop the ringtone's volume so a short feedback sound
     /// (the rep dings) is clearly LOUDER than the alarm, then fade back up.
     /// Safe to call repeatedly — overlapping ducks just extend each other.
-    /// (System volume stays boosted; only our own player dips.)
-    ///
-    /// Gentle wake-up aware: the dip is relative to wherever the ramp is
-    /// right now, and afterwards the ring returns to the RAMP — not to full
-    /// volume. (It used to restore to 1.0, so the first rep's ding ended a
-    /// five-minute fade-in on the spot.)
+    /// (System volume stays locked; only our own player dips.)
     func duck(for duration: TimeInterval) {
         guard isRinging, let player = ringPlayer else { return }
         unduckWorkItem?.cancel()
-        player.setVolume(min(0.15, rampLevel() * 0.4), fadeDuration: 0.04)
+        ducked = true
+        player.setVolume(Self.duckedVolume * compensation, fadeDuration: 0.04)
         let item = DispatchWorkItem { [weak self] in
-            self?.resumeRamp()
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.ducked = false
+                self.ringPlayer?.setVolume(self.compensation, fadeDuration: 0.30)
+            }
         }
         unduckWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: item)
-    }
-
-    /// Where the gentle wake-up ramp says the volume should be right now
-    /// (1 when there is no ramp, or once it has finished).
-    private func rampLevel() -> Float {
-        guard rampSeconds > 0, let start = ringStartedAt else { return 1 }
-        let progress = Float(Date().timeIntervalSince(start) / rampSeconds)
-        return min(1, max(0.05, progress))
-    }
-
-    /// Come back up to the ramp's current level, then keep climbing to full
-    /// volume over whatever is left of it.
-    private func resumeRamp() {
-        guard let player = ringPlayer else { return }
-        let level = rampLevel()
-        player.setVolume(level, fadeDuration: 0.30)
-        guard level < 1, let start = ringStartedAt else { return }
-        let item = DispatchWorkItem { [weak self] in
-            guard let self, let player = self.ringPlayer else { return }
-            let left = self.rampSeconds - Date().timeIntervalSince(start)
-            player.setVolume(1.0, fadeDuration: max(0.1, left))
-        }
-        unduckWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32, execute: item)
     }
 
     /// Stop the loud ringtone (called the moment the pushups are completed).
     func stopRinging() {
         unduckWorkItem?.cancel()
         unduckWorkItem = nil
+        ducked = false
+        ringRequest = nil
         if let player = ringPlayer {
             // Silent at once; the (blocking) teardown happens off the main
             // thread so the success screen is responsive immediately.
@@ -218,9 +285,8 @@ final class RingtonePlayer: NSObject {
             DispatchQueue.global(qos: .userInitiated).async { player.stop() }
         }
         ringPlayer = nil
+        ringingFile = nil
         isRinging = false
-        ringStartedAt = nil
-        rampSeconds = 0
         SystemVolume.shared.restore()   // put the user's pre-alarm volume back
         deactivateSessionIfIdle()
     }
@@ -242,24 +308,28 @@ final class RingtonePlayer: NSObject {
         stopPreview()
     }
 
+    /// The ring's level under a rep ding.
+    private static let duckedVolume: Float = 0.15
+
     /// Play a sound for the picker (looping, so the seam is audible too).
-    /// Stops any prior preview.
-    func preview(fileName: String) {
+    /// Stops any prior preview. False when the file cannot be played.
+    @discardableResult
+    func preview(fileName: String) -> Bool {
         previewPlayer?.stop()
         previewPlayer = nil
         if !previewSessionOpen { activateSession() }
-        guard let url = Self.url(forFile: fileName) else {
-            return
+        guard let url = Self.url(forFile: fileName),
+              let player = try? AVAudioPlayer(contentsOf: url),
+              player.duration > 0.02 else {
+            return false
         }
-        do {
-            let player = try AVAudioPlayer(contentsOf: url)
-            player.numberOfLoops = 2          // long enough to judge it
-            player.volume = 1.0
-            player.prepareToPlay()
-            player.play()
-            previewPlayer = player
-        } catch {
-        }
+        // A short tone loops so its seam can be judged; a song plays once.
+        player.numberOfLoops = player.duration < 60 ? 2 : 0
+        player.volume = 1
+        player.prepareToPlay()
+        guard player.play() else { return false }
+        previewPlayer = player
+        return true
     }
 
     /// Whether a picker preview is currently audible.

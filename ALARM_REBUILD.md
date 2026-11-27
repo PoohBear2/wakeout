@@ -1,3 +1,126 @@
+# The ring belongs to the app from the instant the alert goes away (Nov 26 2026)
+
+Field report: "on the lock screen I press a volume button, the passcode
+screen comes up, I unlock — and the exercise screen never shows", and "the
+volume buttons can still change the alarm".
+
+What iOS fixes and what it does not: no app can block the hardware buttons,
+and a volume or side button press on AlarmKit's own lock-screen alert
+dismisses that alert. The design works with that instead of around it —
+the app's own ringer takes over the moment the system alert is gone.
+
+What was wrong:
+
+1. **The ring only existed while the app was in front.** Every takeover was
+   gated on the app being frontmost, and the engine had no alarm list until
+   `ContentView.task` ran. Between "alert dismissed" and "app fully in
+   front" nobody owned the alarm.
+2. **The handoff note was thrown away by attempts that could not ring.**
+   `handleAlarmKitAlerting` answered "handled" for "no alarm list yet", so
+   a stop intent or an early activation in a fresh launch deleted
+   `pendingAlarmChallengeID` without ringing.
+3. **The window was shown once.** No scene at that moment, or a scene
+   discarded later, meant no exercise screen and no retry.
+4. **The volume lock reacted late** (50 ms after a queue hop, 0.5 s
+   backstop) through a slider attached once to whichever window came first.
+
+What it is now:
+
+- **The engine boots without UI.** `WakeoutAppDelegate` attaches the shared
+  `AlarmStore` / `StatsStore` in `didFinishLaunching`
+  (`AlarmEngine.attach`), so an intent-only background launch can resolve
+  and ring an alarm.
+- **Takeovers report what happened** (`RingTakeover` in `RingLedger.swift`):
+  `rang`, `alreadyRinging`, `notOwed`, `notReady`, `deferred`. The handoff
+  note is discarded only on the first three.
+- **The stop intent rings.** `RearmOnStopIntent` is also an
+  `AudioPlaybackIntent`; `alertStopped` writes the note, then
+  `AlarmEngine.ringRequested` starts the ring wherever the app is — behind
+  the lock screen included. The exercise screen appears as the app does.
+- **One rule for standing the system down:** the system alert / re-ring
+  guard is only stopped or pushed out once our own tone is CONFIRMED
+  playing (`RingtonePlayer.startRinging` returns it). If iOS refuses audio
+  from the background, nothing is changed and the 15 s re-arm chain is
+  scheduled exactly as before; if the tone dies mid-ring and cannot be
+  restarted, the watchdog stops refreshing the guard so the system rings.
+- **Missed fires are read from the schedule**, not only from the
+  `expectedFires` record (`scheduleOwes`), so a rewritten record cannot
+  hide an owed ring.
+- **The window follows state.** `AlarmWindowPresenter.reconcile()` runs on
+  ring changes, scene connect / activate / foreground, and app activation;
+  a window on a dead scene is rebuilt.
+- **Volume lock** (`SystemVolume`, `VolumeLockPolicy`): the level is
+  written back in the same main-queue turn that reports the change, from a
+  slider kept warm in a live window; a 10 Hz re-check is the backstop; a
+  press that makes the phone LOUDER is also cancelled in the ringer's own
+  gain until the write lands. A press that makes it quieter cannot be
+  cancelled by gain (the ringer is already at full scale) — that direction
+  is held by the write-back alone. Levels are unchanged: 75 %, bedtime 45 %.
+  Each audio route gets its own pre-alarm level back.
+
+Verified in the 26.1 Simulator (iPhone and iPad): alarm with the app in front;
+alert left ringing in the background then dismissed (`-debugStopIntentOnAlert`
+runs the stop intent's own code in the background — the Simulator draws no
+alert to press) → tone starts in the background, exercise screen is up on
+return (the screen is only built once a scene is in the foreground);
+app killed mid-challenge → challenge back at launch; app killed
+before the alarm → challenge at next open.
+
+NOT verifiable in the Simulator, check on a device: the real lock-screen
+alert and its hardware-button dismissal; whether iOS grants the background
+audio start to the intent (if not, the fallback above applies); the volume
+write-back itself (`MPVolumeView`'s slider is inert in the Simulator —
+`-debugTraceVolume 1` shows `system=` staying at the lock on a device).
+
+Timing figures further down this file are older: the guard is 15 s out and
+refreshed every ~5 s, behind it a 20 × 30 s chain and a notification volley.
+
+---
+
+# Alarm goes off while the app is open (Nov 21 2026)
+
+Field report: "I'm in the app, the alarm goes off, the alarm icon pops up,
+but tapping X does not open the exercise page" — and after that the alarm
+"spontaneously goes off again" (that is the post-Stop re-ring chain doing
+its job for a challenge that never came up). Three things were wrong, all
+in the app, none in the daemon:
+
+1. **The challenge was a `fullScreenCover` on the root tab view.** A cover
+   can only present when nothing else is presenting: with the alarm editor,
+   the quick-alarm sheet, the paywall or a practice session open, the cover
+   silently never appeared. The engine thought it was ringing (the tone
+   played), the stop-button intent saw `ringingAlarm` already set and did
+   nothing — so X looked dead. The ringing screen now lives in its OWN
+   `UIWindow` at alert level (`AlarmWindowPresenter`, `Views/AlarmWindow.swift`):
+   it comes up over any sheet or cover and goes down on its own.
+2. **The stop-button intent wrote its handoff key last**, after scheduling
+   the whole re-ring chain and notification volley (dozens of daemon
+   writes). `RearmOnStopIntent.perform` now writes the key FIRST, nudges
+   the live engine (`AlarmEngine.challengeRequested`), and only schedules
+   the daemon re-arm when the engine could not take over (a background
+   launch from the lock screen).
+3. **Nothing watched the clock in the foreground.** While the app is in
+   front a 1-second tick now runs `enforceMissedFires` — the moment an
+   alarm's time arrives the challenge opens right there, whether or not
+   the system alert is noticed; the poll also silences a system alert that
+   lands while a challenge is already up (same occurrence, or a second
+   alarm), and honours the handoff key whether or not the observer is up.
+
+Verified in the iOS 26.1 Simulator on iPhone and iPad (see the
+`simulator-alarmkit-testing` note in the project memory for how AlarmKit
+is pre-granted there): fire with the app in front, fire with the app in the
+background then reopen, fire with the app killed then relaunch, fire with
+the alarm editor sheet open, fire during a practice session — every one
+opens the challenge, completes it, and leaves the daemon with zero
+registrations and zero pending re-ring notifications afterwards (checked by
+the `daemon N [...]` trace line for minutes after completion).
+
+Debug hooks added: `-debugAlarmInMinutes <n>` (+ `-debugAlarmExercise`) makes
+a real one-off alarm n minutes out; every alarm decision is traced with a ⏰
+prefix in Documents/debug.log.
+
+---
+
 # Alarm system rebuild — architecture & test plan
 
 This replaces the previous multi-layer alarm design (in-app wall-clock timers,

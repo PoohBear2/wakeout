@@ -14,7 +14,7 @@ new Xcode targets or backend).
   (asking right after the "here's why" screen converts far better than a cold
   launch prompt). A persisted `onboarded.v1` flag shows it once.
 - **Emergency grace backstop** — on the ringing challenge, after 60 seconds an
-  "I can't do this right now" button appears. It asks for confirmation, then
+  "Skip alarm" button appears. It asks for confirmation, then
   turns the alarm off **without** logging a completion — so it counts as missed
   and breaks the streak. This makes sure a user with bad lighting / an injury is
   never truly locked out (also an App Review requirement).
@@ -53,8 +53,8 @@ new Xcode targets or backend).
 2. Check the app icon on the Home Screen.
 3. Finish a pushup alarm → the **celebration** screen appears with your streak;
    tap **Share** to see the card. Tap **Done** to return.
-4. Let an alarm ring and wait ~60s without finishing → the **"I can't do this
-   right now"** button appears; confirming turns it off and breaks the streak.
+4. Let an alarm ring and wait ~60s without finishing → the **"Skip alarm"**
+   button appears; confirming turns it off and breaks the streak.
 5. Stats → the Share icon (top-left) shares your card.
 
 ## "Done when" (Milestone 7 acceptance)

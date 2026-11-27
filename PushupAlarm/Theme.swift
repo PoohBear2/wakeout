@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Wakeout's shared design system — bubbly, bright, uncluttered.
 ///
@@ -32,6 +33,14 @@ enum Theme {
     static let gradient = LinearGradient(
         colors: [pink, brandViolet],
         startPoint: .topLeading, endPoint: .bottomTrailing)
+
+    /// The "deal" colours — savings stamps and the savings line on the
+    /// paywall. Deliberately NOT the brand gradient: hot orange→red so a
+    /// discount jumps out of the pink/violet around it.
+    static let dealGradient = LinearGradient(
+        colors: [Color(red: 1.0, green: 0.60, blue: 0.0), Color(red: 1.0, green: 0.22, blue: 0.27)],
+        startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let dealShadow = Color(red: 0.93, green: 0.25, blue: 0.15)
 
     /// Hairline edge for glass cards.
     static let edge = LinearGradient(
@@ -279,30 +288,6 @@ struct PlayingBars: View {
 
 // MARK: - Bubbly building blocks (tabs, settings, catalog)
 
-/// The little crown pill that marks something as Pro. Quiet on purpose: it
-/// labels, it doesn't shout.
-struct ProBadge: View {
-    var compact = false
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "crown.fill")
-                .font(.system(size: compact ? 8 : 9, weight: .bold))
-            if !compact {
-                Text("PRO")
-                    .font(.caption2.weight(.heavy))
-                    .tracking(0.8)
-            }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, compact ? 5 : 8)
-        .padding(.vertical, compact ? 5 : 4)
-        .background(LinearGradient(colors: [.orange, .pink], startPoint: .leading, endPoint: .trailing),
-                    in: Capsule())
-        .accessibilityLabel("Pro")
-    }
-}
-
 /// A round, candy-coloured chip holding an emoji — the icon style for
 /// settings rows and section headers.
 struct EmojiIcon: View {
@@ -426,42 +411,30 @@ struct ChoicePill: View {
     }
 }
 
-/// Covers Pro-only content for free users: the content stays faintly visible
-/// (blurred) under one clear, tappable line saying what it is. Inline and
-/// passive — it never pops up; it waits to be tapped.
-private struct ProLocked: ViewModifier {
-    let locked: Bool
-    let title: String
-    let action: () -> Void
+// MARK: - Wide screens (iPad)
 
-    func body(content: Content) -> some View {
-        if locked {
-            content
-                .blur(radius: 7)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .overlay {
-                    Button(action: action) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "lock.fill").font(.caption.weight(.bold))
-                            Text(title).font(.subheadline.weight(.bold))
-                            ProBadge()
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 11)
-                        .background(.thinMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-        } else {
-            content
-        }
-    }
+/// Layout numbers for screens wider than a phone. The app is one column of
+/// bubbly cards; on an iPad that column is capped and centred instead of
+/// stretching edge to edge, and sheets open at page size.
+enum Layout {
+    /// The widest a column of cards gets.
+    static let column: CGFloat = 700
+    /// A narrower column for forms and single-purpose screens.
+    static let narrowColumn: CGFloat = 560
+    static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 }
 
 extension View {
-    func proLocked(_ locked: Bool, title: String, action: @escaping () -> Void) -> some View {
-        modifier(ProLocked(locked: locked, title: title, action: action))
+    /// Cap this content at a readable width and centre it. No effect on a
+    /// phone, where the screen is narrower than the cap.
+    func readableColumn(_ maxWidth: CGFloat = Layout.column) -> some View {
+        frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
+    }
+
+    /// A sheet that holds a whole screen (editor, paywall, exercise detail):
+    /// page-sized on iPad instead of the small default form. No effect on a
+    /// phone.
+    func pageSheet() -> some View {
+        presentationSizing(.page)
     }
 }

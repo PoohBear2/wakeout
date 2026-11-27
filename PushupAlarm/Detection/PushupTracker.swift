@@ -1,6 +1,6 @@
 import Foundation
 
-/// Pushup detection v4.5 — the field-tuned state machine, camera-free.
+/// Pushup detection v4.6 — the field-tuned state machine, camera-free.
 ///
 /// This is the exact logic that shipped inside `PushupDetector` (silhouette
 /// guided, endpoint-only, elbow-angle driven, with the v4.3–v4.5 anti-cheat
@@ -23,8 +23,13 @@ import Foundation
 ///    `maxWristDrift` shoulder-widths from where it was at the last top,
 ///    and on every endpoint frame the wrists must be in the floor band of
 ///    the picture and below the elbows (no "air pushups").
-/// 3. Shoulders actually travel between the endpoints (waived when the
-///    shoulders were extrapolated or the elbow swing is already decisive).
+/// 3. A real range of motion, every rep (v4.6). The elbows must swing
+///    `minSwing` degrees within the rep, and the SHOULDERS THEMSELVES must
+///    come down toward the planted hands by `minDrop` of their height and
+///    come back up. Bending the arms a little — kneeling, or with the hands
+///    doing the moving — is not a pushup, however the angles read. Only the
+///    shoulder part is waived, and only when the shoulders are cut off by
+///    the top of the picture and cannot be measured.
 ///
 /// ## Robustness
 /// The BOTTOM needs the body in view; the TOP needs only straight arms —
@@ -54,13 +59,14 @@ final class PushupTracker: ExerciseTracking {
     private let abandonedAfter: TimeInterval = 4.0
     /// Wrist midpoint may move at most this many shoulder-widths from its
     /// position at the last confirmed top.
-    private let maxWristDrift: Double = 1.0
-    /// Bottom: shoulder-to-wrist height must be ≤ this × the last top's.
-    private let bottomDropRatio: Double = 0.93
-    /// Top: shoulder-to-wrist height must be ≥ this × the last bottom's.
-    private let topRiseRatio: Double = 1.05
-    /// An elbow swing this large within one rep waives the travel checks.
-    private let decisiveSwing: Double = 45
+    private let maxWristDrift: Double = 0.6
+    /// Bottom: the shoulders must have come down by this fraction of their
+    /// height above the hands at the last top.
+    private let minDrop: Double
+    /// Top: …and risen back by this much of that same required drop.
+    private let riseShare: Double = 0.7
+    /// Degrees the elbows must travel inside one rep, down and back up.
+    private let minSwing: Double
     /// Shoulder-free TOP: both forearms within this of vertical…
     private let topForearmTilt: Double = 22
     /// …and the elbows risen above the wrists by this factor vs the bottom.
@@ -85,8 +91,11 @@ final class PushupTracker: ExerciseTracking {
     private var phaseStart: TimeInterval = 0
     private var armsLostSince: TimeInterval?
 
-    private var topRef: (lift: Double, wrist: Vec, shoulderWidth: Double)?
+    private var topRef: (lift: Double, wrist: Vec, shoulderWidth: Double, shoulderY: Double)?
     private var bottomLift: Double?
+    /// Shoulder height (pixels) at the confirmed bottom; nil when the
+    /// shoulders could not be measured there.
+    private var bottomShoulderY: Double?
     private var bottomElbowLift: Double?
     private var repMaxAngle = -Double.infinity
 
@@ -100,6 +109,8 @@ final class PushupTracker: ExerciseTracking {
         let t = difficulty.thresholds
         topAngle = Double(t.top)
         bottomAngle = Double(t.bottom)
+        minDrop = difficulty.pushupTravel.drop
+        minSwing = difficulty.pushupTravel.swing
     }
 
     func reset() {
@@ -225,10 +236,11 @@ final class PushupTracker: ExerciseTracking {
             framesAtTarget = 0
             phaseStart = t
             if waitingForBottom {
-                reachedBottom(at: t, lift: geo.lift, elbowLift: geo.elbowLift, events: &events)
+                reachedBottom(at: t, lift: geo.lift, elbowLift: geo.elbowLift,
+                              shoulderY: geo.shouldersExtrapolated ? nil : geo.shoulderY, events: &events)
             } else {
                 reachedTop(at: t, angle: angle,
-                           topRef: (geo.lift, geo.wristMid, geo.shoulderWidth), events: &events)
+                           topRef: (geo.lift, geo.wristMid, geo.shoulderWidth, geo.shoulderY), events: &events)
             }
         }
         return events
@@ -252,8 +264,8 @@ final class PushupTracker: ExerciseTracking {
         phaseStart = t
         // The angle isn't measurable; record the lockout as the tier's top
         // bar and keep the previous top's shoulder geometry as the reference.
-        reachedTop(at: t, angle: topAngle, topRef: (ref.lift, wristMid, ref.shoulderWidth),
-                   events: &events)
+        reachedTop(at: t, angle: topAngle,
+                   topRef: (ref.lift, wristMid, ref.shoulderWidth, ref.shoulderY), events: &events)
     }
 
     /// Both forearms near-vertical, elbows risen back relative to the
@@ -269,22 +281,24 @@ final class PushupTracker: ExerciseTracking {
     }
 
     private func reachedBottom(at t: TimeInterval, lift: Double, elbowLift: Double,
-                               events: inout [TrackerEvent]) {
+                               shoulderY: Double?, events: inout [TrackerEvent]) {
         waitingForBottom = false
         state.target = .rest
         bottomTime = t
         bottomLift = lift
+        bottomShoulderY = shoulderY
         bottomElbowLift = elbowLift
         events.append(.half)
     }
 
     private func reachedTop(at t: TimeInterval, angle: Double,
-                            topRef newRef: (lift: Double, wrist: Vec, shoulderWidth: Double),
+                            topRef newRef: (lift: Double, wrist: Vec, shoulderWidth: Double, shoulderY: Double),
                             events: inout [TrackerEvent]) {
         state.count += 1
         recordRep(angle: angle, at: t)
         topRef = newRef
         bottomLift = nil
+        bottomShoulderY = nil
         bottomElbowLift = nil
         repMaxAngle = -.infinity
         waitingForBottom = true
@@ -292,28 +306,34 @@ final class PushupTracker: ExerciseTracking {
         events.append(.rep(state.count))
     }
 
-    /// Anti-cheat geometry for an endpoint frame: hands stayed planted on
-    /// the floor and the shoulders dropped / rose.
+    /// Anti-cheat geometry for an endpoint frame: the hands stayed planted
+    /// on the floor, the elbows really travelled, and the shoulders really
+    /// dropped / rose.
     private func bodyMatches(_ g: PushupFeatures.Geometry, bottom: Bool,
                              angle: Double, wristMidY: Double) -> Bool {
-        guard let ref = topRef, ref.shoulderWidth > 1 else { return false }
+        guard let ref = topRef, ref.shoulderWidth > 1, ref.lift > 1 else { return false }
         guard wristMidY <= alignWristMaxY, g.elbowLift > 0 else { return false }
         let drift = Vec.distance(g.wristMid, ref.wrist) / ref.shoulderWidth
         guard drift <= maxWristDrift else { return false }
+        // The elbows: a real bend and a real straightening, every rep.
+        let swing = bottom ? repMaxAngle - angle : angle - repMinAngle
+        guard swing >= minSwing else { return false }
+        // The shoulders. Cut off by the top of the picture they are a guess
+        // and cannot gate; the elbows and the planted hands decide alone.
         if g.shouldersExtrapolated { return true }
+        let needed = minDrop * ref.lift
         if bottom {
-            if repMaxAngle - angle >= decisiveSwing { return true }
-            return g.lift > 0 && g.lift <= ref.lift * bottomDropRatio
+            return ref.shoulderY - g.shoulderY >= needed
         } else {
-            if angle - repMinAngle >= decisiveSwing { return true }
-            guard let bottomLift else { return false }
-            return g.lift >= bottomLift * topRiseRatio
+            guard let low = bottomShoulderY else { return true }
+            return g.shoulderY - low >= riseShare * needed
         }
     }
 
     private func beginCounting(at t: TimeInterval, geometry geo: PushupFeatures.Geometry) {
-        topRef = (geo.lift, geo.wristMid, geo.shoulderWidth)
+        topRef = (geo.lift, geo.wristMid, geo.shoulderWidth, geo.shoulderY)
         bottomLift = nil
+        bottomShoulderY = nil
         bottomElbowLift = nil
         repMaxAngle = -.infinity
         phase = .counting
@@ -376,6 +396,7 @@ final class PushupTracker: ExerciseTracking {
         armsLostSince = nil
         topRef = nil
         bottomLift = nil
+        bottomShoulderY = nil
         bottomElbowLift = nil
         repMaxAngle = -.infinity
     }
@@ -393,6 +414,8 @@ struct PushupFeatures {
         var lift: Double
         var wristMid: Vec
         var shoulderWidth: Double
+        /// Shoulder midpoint height in the picture (pixels, y up).
+        var shoulderY: Double
         /// Elbow midpoint height above the wrist midpoint.
         var elbowLift: Double
         /// One or both shoulders were placed by the model OUTSIDE the frame.
@@ -529,6 +552,7 @@ struct PushupFeatures {
             sample.geometry = Geometry(lift: shoulderMid.y - wristMid.y,
                                        wristMid: wristMid,
                                        shoulderWidth: Vec.distance(px(ls.loc), px(rs.loc)),
+                                       shoulderY: shoulderMid.y,
                                        elbowLift: elbowMid.y - wristMid.y,
                                        shouldersExtrapolated: ls.extrapolated || rs.extrapolated)
         }

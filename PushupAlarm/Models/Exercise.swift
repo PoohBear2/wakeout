@@ -27,11 +27,30 @@ enum Difficulty: String, Codable, CaseIterable, Identifiable {
     /// PUSHUP elbow-angle endpoints (degrees, mean of both arms). TOP must be
     /// reached at or above `top`; BOTTOM at or below `bottom`. A true lockout
     /// is ~170–180°, a true pushup bottom ~90°.
+    ///
+    /// Field report: "I'm kneeling, I slightly bend my arms and slightly
+    /// straighten them, and it counts." The old Standard pair was 140 / 118 —
+    /// a 22° wobble of the elbows was a rep. The bottoms are lower now, and
+    /// `pushupTravel` below demands the range of a real pushup on top.
     var thresholds: (top: CGFloat, bottom: CGFloat) {
         switch self {
-        case .beginner: return (135, 122)
-        case .standard: return (140, 118)
-        case .advanced: return (150, 105)
+        case .beginner: return (140, 115)
+        case .standard: return (145, 108)
+        case .advanced: return (150, 102)
+        }
+    }
+
+    /// What a pushup must do besides reaching the two angles:
+    ///   • `drop` — how far the SHOULDERS come down toward the hands, as a
+    ///     fraction of their height above the hands at the top. Measured on
+    ///     real footage, a chest-to-floor pushup is about 0.50 and a half
+    ///     rep about 0.30; bending the elbows a little is under 0.10.
+    ///   • `swing` — degrees the elbows must travel within the one rep.
+    var pushupTravel: (drop: Double, swing: Double) {
+        switch self {
+        case .beginner: return (0.22, 40)
+        case .standard: return (0.30, 50)
+        case .advanced: return (0.36, 60)
         }
     }
 

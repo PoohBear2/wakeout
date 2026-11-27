@@ -78,6 +78,20 @@ enum Season: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The holiday and season sound shelves the calendar calls for on a date,
+    /// whatever look is pinned (new installs start on Classic, which has
+    /// none). Valentine's sounds are offered from the start of February, also
+    /// when another festival owns the date.
+    static func holidayShelves(on date: Date = Date(), calendar: Calendar = .current) -> [SoundCategory] {
+        let today = forDate(date, calendar: calendar)
+        var shelves = today.soundCategories
+        let c = calendar.dateComponents([.month, .day], from: date)
+        if c.month == 2, (c.day ?? 99) <= 14, !shelves.contains(.valentines) {
+            shelves.insert(.valentines, at: today == .lunarNewYear ? 1 : 0)
+        }
+        return shelves
+    }
+
     /// Lunar (Chinese) New Year dates. Table-driven: the astronomical
     /// calculation is overkill for a wallpaper.
     private static let lunarNewYearTable: [Int: (month: Int, day: Int)] = [

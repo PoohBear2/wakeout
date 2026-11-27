@@ -57,7 +57,12 @@ final class PoseEstimator {
     /// The crop square's side is the joints' bounding box × this.
     private var cropScale: CGFloat { focus == .arms ? 2.2 : 1.5 }
     /// Never crop tighter than this fraction of the frame's short edge.
-    private let cropMinFraction: CGFloat = 0.5
+    /// Whole-body exercises may zoom much further in, so someone at the
+    /// far end of the room still fills the model's input.
+    private var cropMinFraction: CGFloat { focus == .arms ? 0.5 : 0.18 }
+    /// Body focus, nobody found: which zoomed-in view to try next (see
+    /// `searchCrop`).
+    private var searchStep = 0
     /// The crop centre is eased toward each new target to stop it jumping.
     private let cropEase: CGFloat = 0.5
     /// Joints at least this sure steer the crop.
@@ -174,17 +179,57 @@ final class PoseEstimator {
         }
         guard locked else {
             cropMisses += 1
-            if cropMisses >= cropMaxMisses, cropRect != nil { cropRect = nil }
+            guard cropMisses >= cropMaxMisses else { return }
+            if focus == .body {
+                // Nobody in the full frame may just mean somebody SMALL in
+                // the full frame: letterboxed to the model's 256 px input,
+                // a person across the room is a couple of dozen pixels
+                // tall. Look through zoomed-in views in turn until one
+                // finds them; the normal crop then takes over.
+                if (cropMisses - cropMaxMisses) % 3 == 0 {
+                    searchStep = (searchStep + 1) % 4
+                    cropRect = searchCrop(searchStep, width: width, height: height)
+                }
+            } else if cropRect != nil {
+                cropRect = nil
+            }
             return
         }
         cropMisses = 0
+        searchStep = 0
 
-        let minX = pts.map(\.x).min()!, maxX = pts.map(\.x).max()!
-        let minY = pts.map(\.y).min()!, maxY = pts.map(\.y).max()!
+        var minX = pts.map(\.x).min()!, maxX = pts.map(\.x).max()!
+        var minY = pts.map(\.y).min()!, maxY = pts.map(\.y).max()!
+        var margin = cropScale
+        if focus == .body {
+            // Field recording: with only the upper body found, a crop built
+            // around the joints that WERE found cut the legs out of the
+            // model's view — so they could never be found, however plainly
+            // they were in the picture. The crop must hold the whole
+            // person, seen or not: from the torso's length, everywhere a
+            // limb could reach (feet below, hands overhead, or the body
+            // laid out either way along the floor).
+            func mid(_ a: Joint, _ b: Joint) -> CGPoint? {
+                let seen = [a, b].map { points[$0.rawValue] }.filter { $0.score > cropMinConfidence }
+                guard !seen.isEmpty else { return nil }
+                return CGPoint(x: seen.map(\.x).reduce(0, +) / Double(seen.count) * width,
+                               y: seen.map(\.y).reduce(0, +) / Double(seen.count) * height)
+            }
+            guard let shoulders = mid(.leftShoulder, .rightShoulder), let hips = mid(.leftHip, .rightHip) else {
+                // No torso to measure from: look at everything.
+                cropRect = nil
+                return
+            }
+            let torso = hypot(shoulders.x - hips.x, shoulders.y - hips.y)
+            let reach = torso * 2.8
+            minX = min(minX, hips.x - reach); maxX = max(maxX, hips.x + reach)
+            minY = min(minY, hips.y - reach); maxY = max(maxY, hips.y + reach)
+            margin = 1.1
+        }
         let target = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
         // Square around the joints with margin, never tighter than half the
         // short edge and never larger than the letterboxed full frame.
-        let wanted = max(maxX - minX, maxY - minY) * cropScale
+        let wanted = max(maxX - minX, maxY - minY) * margin
         let side = min(max(wanted, min(width, height) * cropMinFraction), fullFrame.width)
         let center: CGPoint
         if let c = cropRect {
@@ -199,5 +244,21 @@ final class PoseEstimator {
         let x = min(max(center.x - side / 2, -maxOverhang), width - side + maxOverhang)
         let y = min(max(center.y - side / 2, -maxOverhang), height - side + maxOverhang)
         cropRect = side >= fullFrame.width - 1 ? nil : CGRect(x: x, y: y, width: side, height: side)
+    }
+
+    /// The views tried while searching for a far-away person: the full
+    /// frame, then squares of 1×, 0.55× and 0.3× the short edge around the
+    /// middle of the picture (where someone who has stepped back to fit
+    /// in ends up).
+    private func searchCrop(_ step: Int, width: CGFloat, height: CGFloat) -> CGRect? {
+        let short = min(width, height)
+        let side: CGFloat
+        switch step {
+        case 1: side = short
+        case 2: side = short * 0.55
+        case 3: side = short * 0.3
+        default: return nil
+        }
+        return CGRect(x: (width - side) / 2, y: (height - side) / 2, width: side, height: side)
     }
 }

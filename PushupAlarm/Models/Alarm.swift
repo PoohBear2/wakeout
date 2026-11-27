@@ -88,10 +88,6 @@ struct Alarm: Identifiable, Codable, Equatable {
     /// Optional name shown on the alarm card ("🐥 Wake up early"). Empty = none.
     var label: String = ""
 
-    /// Gentle wake-up: the in-app ring fades in from quiet to full over this
-    /// many seconds. 0 = off (full volume from the first beat).
-    var gentleWakeSeconds: Int = 0
-
     /// Surprise me: a different exercise is picked every time the alarm
     /// rings (at the alarm's difficulty, with that exercise's usual amount).
     var surprise: Bool = false
@@ -133,7 +129,7 @@ struct Alarm: Identifiable, Codable, Equatable {
     // (they default to pushups) — otherwise decoding old data would throw and
     // wipe the user's alarms.
     private enum CodingKeys: String, CodingKey {
-        case id, hour, minute, repeatDays, pushupCount, difficulty, exercise, sound, isEnabled, kind, label, gentleWakeSeconds, surprise, wakeCheckMinutes, isQuick
+        case id, hour, minute, repeatDays, pushupCount, difficulty, exercise, sound, isEnabled, kind, label, surprise, wakeCheckMinutes, isQuick
     }
 
     init(from decoder: Decoder) throws {
@@ -149,7 +145,6 @@ struct Alarm: Identifiable, Codable, Equatable {
         isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
         kind = try c.decodeIfPresent(AlarmKind.self, forKey: .kind) ?? .wake
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
-        gentleWakeSeconds = try c.decodeIfPresent(Int.self, forKey: .gentleWakeSeconds) ?? 0
         surprise = try c.decodeIfPresent(Bool.self, forKey: .surprise) ?? false
         wakeCheckMinutes = try c.decodeIfPresent(Int.self, forKey: .wakeCheckMinutes) ?? 0
         isQuick = try c.decodeIfPresent(Bool.self, forKey: .isQuick) ?? false

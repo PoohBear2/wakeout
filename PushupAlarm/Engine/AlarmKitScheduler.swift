@@ -4,6 +4,7 @@ import Foundation
 import AlarmKit
 import AppIntents
 import SwiftUI
+import UIKit
 import UserNotifications
 
 /// iOS 26+ AlarmKit integration — the app's ONE AND ONLY alarm system.
@@ -274,6 +275,7 @@ final class AlarmKitScheduler {
             else if !currentIsLive { reason = "registration MISSING from daemon" }
             else { reason = "schedule changed" }
             if let newKitID = await scheduleVerified(plan.alarm, schedule: plan.schedule) {
+                AlarmEngine.trace("registered \(appID) (\(reason)) → \(newKitID.uuidString.prefix(8)) \(plan.fingerprint)")
                 let old = current?.kitID
                 registrations[appID] = Registration(kitID: newKitID, fingerprint: plan.fingerprint,
                                                     calm: plan.alarm.isBedtime, sound: plan.alarm.sound)
@@ -300,6 +302,7 @@ final class AlarmKitScheduler {
             !wantedKitIDs.contains($0.id) && !wantedRearmIDs.contains($0.id)
                 && $0.state != .alerting   // a live ring is the engine's job
         }.map(\.id)
+        if !unwanted.isEmpty { AlarmEngine.trace("sync cancels \(unwanted.count) unwanted registrations") }
         await Self.daemonCancel(unwanted)
         guard gen == self.generation else { return }
 
@@ -355,13 +358,16 @@ final class AlarmKitScheduler {
     /// audio. Self-healing: if the update stream ever ends, it is re-opened.
     func startObserving(onAlerting: @escaping (UUID) -> Void) {
         observationTask?.cancel()
+        AlarmEngine.trace("observing AlarmKit updates")
         observationTask = Task { @MainActor in
             while !Task.isCancelled {
                 for await alarms in self.manager.alarmUpdates {
+                    AlarmEngine.trace("update: \(alarms.map { "\($0.id.uuidString.prefix(8)) \($0.state)" })")
                     for alarm in alarms where alarm.state == .alerting {
                         onAlerting(self.appAlarmID(for: alarm.id))
                     }
                 }
+                AlarmEngine.trace("AlarmKit update stream ended — reopening")
                 // The stream ended (it normally never should). Back off a beat
                 // and re-open it so foreground alerting never goes unwatched.
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -401,9 +407,12 @@ final class AlarmKitScheduler {
 
     /// The sound part of a fingerprint. Imported songs carry a marker so
     /// registrations made before their lock-screen copy existed are
-    /// re-registered once (bundled sounds are untouched).
+    /// re-registered once (bundled sounds are untouched). ls2: the copy is
+    /// now loudness-normalised (and a copy that would be silent is refused
+    /// in favour of the Classic tone), so alarms registered against the old
+    /// quiet copy pick up the new one.
     private static func soundTag(_ sound: String) -> String {
-        sound.hasPrefix(AlarmSound.customPrefix) ? sound + ":ls1" : sound
+        sound.hasPrefix(AlarmSound.customPrefix) ? sound + ":ls2" : sound
     }
 
     private func desiredRegistration(for alarm: Alarm) -> (schedule: AlarmKit.Alarm.Schedule, fingerprint: String)? {
@@ -583,12 +592,21 @@ final class AlarmKitScheduler {
     /// whatever process the intent got (usually a background launch), so it
     /// relies only on persisted state — never on the alarm store being loaded.
     func rearmAfterStop(alarmID appID: UUID) async {
+        AlarmEngine.trace("rearmAfterStop \(appID)")
         loadState()   // the intent may resume a suspended process with stale maps
         // Only re-arm alarms this app still tracks — a stale intent from a
         // deleted alarm must not resurrect it. (`registrations` keeps its
         // entry for an enabled alarm even after a one-off fires; `rearms`
         // covers stopping a re-arm whose original entry has since rolled.)
         guard registrations[appID] != nil || rearms[appID] != nil else {
+            return
+        }
+        // …and never one whose ring is already finished. A leftover alert
+        // for an alarm the user has just beaten (or skipped) must not be
+        // able to start a fresh ten-minute chain when it is slid away: off
+        // stays off. Decided from persisted state only — see the engine.
+        guard !AlarmEngine.ringIsFinished(appID) else {
+            cancelRearm(for: appID)
             return
         }
         await rearm(appID: appID, after: rearmDelay, label: "re-arm")
@@ -685,6 +703,7 @@ final class AlarmKitScheduler {
     private var rearmQueue: Task<Void, Never>?
 
     private func performRearm(appID: UUID, after seconds: TimeInterval, label: String, epoch: Int) async {
+        AlarmEngine.trace("\(label) for \(appID) in \(Int(seconds)) s")
         // Still wanted? Checked after EVERY await below.
         func live() -> Bool { rearmEpoch[appID, default: 0] == epoch }
         // Cancelled mid-flight: take back whatever this call registered.
@@ -709,10 +728,16 @@ final class AlarmKitScheduler {
         }
         guard live() else { await abandon([guardID]); return }
 
-        // Track the new guard immediately, carrying the old tail forward, so
-        // a process death during the tail work below loses nothing.
+        // Track the new guard immediately, carrying the WHOLE old chain
+        // forward (the old guard included), so a process death during the
+        // tail work below loses nothing — and so an old member that fires
+        // before step 3 retires it still resolves to this alarm. (It used
+        // to drop the old guard from the map here, a good ten seconds
+        // before cancelling it from the daemon; when the daemon was slow
+        // the old guard fired in that window and the engine could not tell
+        // whose alarm it was.)
         var tail = Array(old.dropFirst())
-        rearms[appID] = [guardID] + tail
+        rearms[appID] = [guardID] + old
         saveState()
 
         // Audible half for an UNLOCKED phone: refreshed while this process
@@ -727,10 +752,17 @@ final class AlarmKitScheduler {
         //    guard refresh stays a single daemon write.
         let stale = Date().timeIntervalSince(lastTailRefresh[appID] ?? .distantPast) > Self.tailRefreshInterval
         if tail.isEmpty || stale {
-            tail = await scheduleChainTail(appID: appID, guardDelay: seconds, label: label, isLive: live)
+            // Each new member is written down the moment it exists (behind
+            // the old tail, which stays until step 3): if the app is killed
+            // half-way through, nothing is left in the daemon that the next
+            // `cancelRearm` doesn't know about.
+            tail = await scheduleChainTail(appID: appID, guardDelay: seconds, label: label, isLive: live) { made in
+                self.rearms[appID] = [guardID] + old + made
+                self.saveState()
+            }
             guard live() else { await abandon([guardID] + tail); return }
             lastTailRefresh[appID] = Date()
-            rearms[appID] = [guardID] + tail
+            rearms[appID] = [guardID] + old + tail.filter { !old.contains($0) }
             saveState()
             scheduleVolleyTail(appID: appID, guardDelay: seconds)
         }
@@ -741,10 +773,19 @@ final class AlarmKitScheduler {
         //    intent, never to this cleanup).
         let keep = Set([guardID] + tail)
         let toRetire = old.filter { !keep.contains($0) }
-        guard !toRetire.isEmpty else { return }
-        let alerting = Set(((await Self.daemonAlarms()) ?? [])
-            .filter { $0.state == .alerting }.map(\.id))
-        await Self.daemonCancel(toRetire.filter { !alerting.contains($0) })
+        var stillRinging: [UUID] = []
+        if !toRetire.isEmpty {
+            let alerting = Set(((await Self.daemonAlarms()) ?? [])
+                .filter { $0.state == .alerting }.map(\.id))
+            stillRinging = toRetire.filter { alerting.contains($0) }
+            await Self.daemonCancel(toRetire.filter { !alerting.contains($0) })
+        }
+        guard live() else { return }
+        // The map now holds exactly the live chain — plus any retired
+        // member still ringing, which stays resolvable until the daemon
+        // drops it (the next sync prunes it).
+        rearms[appID] = [guardID] + tail + stillRinging
+        saveState()
     }
 
     /// Schedule the chain tail: `chainSize` fresh one-shots at `guardDelay +
@@ -754,7 +795,8 @@ final class AlarmKitScheduler {
     /// non-retried schedule calls — the guard is the verified critical
     /// member — with one read-back to log how many landed.
     private func scheduleChainTail(appID: UUID, guardDelay: TimeInterval, label: String,
-                                   isLive: () -> Bool) async -> [UUID] {
+                                   isLive: () -> Bool,
+                                   recorded: ([UUID]) -> Void = { _ in }) async -> [UUID] {
         let base = Date().addingTimeInterval(guardDelay)
         var ids: [UUID] = []
         for i in 1...Self.chainSize {
@@ -768,6 +810,9 @@ final class AlarmKitScheduler {
             do {
                 _ = try await manager.schedule(id: kitID, configuration: config)
                 ids.append(kitID)
+                // Cancelled while that call was in flight: the caller takes
+                // `ids` back, and the map must not be written again.
+                if isLive() { recorded(ids) }
             } catch {
             }
         }
@@ -890,6 +935,7 @@ final class AlarmKitScheduler {
     /// Strictly scoped to the given alarm — another alarm's pending re-arm
     /// (its pushups are still owed) is never touched by resolving this one.
     func cancelRearm(for appID: UUID) {
+        AlarmEngine.trace("cancelRearm \(appID) chain=\(rearms[appID]?.count ?? 0)")
         rearmEpoch[appID, default: 0] += 1   // void any re-arm still in flight
         loadState()   // pick up re-arms registered by an intent's background launch
         lastTailRefresh.removeValue(forKey: appID)
@@ -899,6 +945,18 @@ final class AlarmKitScheduler {
         saveState()
         Task { await Self.daemonCancel(chain) }
     }
+
+    #if DEBUG
+    /// What the daemon holds right now, plus the pending local
+    /// notifications: one line for the trace log.
+    func debugSnapshot() async -> String {
+        let alarms = await Self.daemonAlarms() ?? []
+        let parts = alarms.map { "\($0.id.uuidString.prefix(8)) \($0.state)" }
+        let pending = await UNUserNotificationCenter.current().pendingNotificationRequests()
+        let rering = pending.filter { $0.identifier.hasPrefix("rering-") }.count
+        return "daemon \(alarms.count) [\(parts.joined(separator: ", "))] notifications pending \(pending.count) (rering \(rering))"
+    }
+    #endif
 
     // MARK: - Helpers
 
@@ -930,7 +988,7 @@ final class AlarmKitScheduler {
 ///      activation and rings the challenge immediately (same handoff as the
 ///      original "Do pushups" intent), then cancels the re-arm.
 @available(iOS 26.0, *)
-struct RearmOnStopIntent: LiveActivityIntent {
+struct RearmOnStopIntent: LiveActivityIntent, AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Do Workout"
     static var isDiscoverable: Bool { false }   // keep out of Shortcuts/Spotlight
 
@@ -945,11 +1003,32 @@ struct RearmOnStopIntent: LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        if let id = UUID(uuidString: alarmID) {
-            await AlarmKitScheduler.shared.rearmAfterStop(alarmID: id)
-            UserDefaults.standard.set(alarmID, forKey: AlarmKitScheduler.pendingChallengeKey)
-        }
+        await Self.alertStopped(alarmID: alarmID)
         return .result()
+    }
+
+    /// The system alert for `alarmID` has just been dismissed by the user —
+    /// the "Do workout" control, or a hardware button. Its sound is already
+    /// off, so the alarm is OURS to keep alive from this instant:
+    ///
+    ///   1. the handoff note is written first, so whatever happens next the
+    ///      app knows on its next activation that this alarm is waiting;
+    ///   2. the engine rings the challenge right here — in front that opens
+    ///      the exercise screen this instant; behind the lock screen it
+    ///      starts our own tone at its fixed level (this intent is an
+    ///      `AudioPlaybackIntent`, which is what permits audio to start
+    ///      from the background) and the screen appears as the app does;
+    ///   3. only if that could not ring is the daemon re-arm scheduled, so
+    ///      the system itself rings again in seconds.
+    @MainActor
+    static func alertStopped(alarmID: String) async {
+        AlarmEngine.trace("stop intent for \(alarmID) state=\(UIApplication.shared.applicationState.rawValue)")
+        guard let id = UUID(uuidString: alarmID) else { return }
+        UserDefaults.standard.set(alarmID, forKey: AlarmKitScheduler.pendingChallengeKey)
+        let tookOver = await AlarmEngine.shared.ringRequested(for: id)
+        if !tookOver {
+            await AlarmKitScheduler.shared.rearmAfterStop(alarmID: id)
+        }
     }
 }
 #endif

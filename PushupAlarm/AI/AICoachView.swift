@@ -145,39 +145,12 @@ private let coachEdgeGradient = LinearGradient(
 /// Top to bottom: the latest review of each exercise you've done (grade,
 /// the one thing to fix, what went well, the rep-by-rep strip), your recent
 /// sessions, and a chat with the on-device coach for anything else.
-///
-/// The first few reviews are free; after that a free user sees that a new
-/// review is ready and can unlock it — the card says so itself, there is no
-/// banner and no popup.
 struct CoachView: View {
     @EnvironmentObject private var stats: StatsStore
-    @EnvironmentObject private var storeManager: StoreManager
     @EnvironmentObject private var router: AppRouter
 
     private var reports: [FormReport] { stats.latestReportPerExercise }
 
-    /// A review's correction is free if the review is among the first
-    /// `freeCoachReports` ever. Praise is never locked — there is nothing
-    /// to hold back.
-    private func isLocked(_ report: FormReport) -> Bool {
-        guard !storeManager.hasProFeatures, !report.tip.isPraise else { return false }
-        let index = stats.formReports.firstIndex(of: report) ?? 0
-        return index >= StoreManager.freeCoachReports
-    }
-
-    /// The cards to show in full size. Pro: the latest review of every
-    /// exercise. Free: the same, except that locked reviews collapse into
-    /// the history list — apart from the newest one, which keeps its card
-    /// (and the one unlock on the page). One ask, not a wall of them.
-    private var cards: [FormReport] {
-        var keptLocked = false
-        return reports.filter { report in
-            guard isLocked(report) else { return true }
-            if keptLocked { return false }
-            keptLocked = true
-            return true
-        }
-    }
 
     var body: some View {
         NavigationStack {
@@ -187,12 +160,10 @@ struct CoachView: View {
                     if reports.isEmpty {
                         emptyState
                     } else {
-                        ForEach(cards) { report in
-                            CoachReportCard(report: report, locked: isLocked(report)) {
-                                router.paywall = .coach
-                            }
+                        ForEach(reports) { report in
+                            CoachReportCard(report: report)
                         }
-                        if stats.formReports.count > cards.count {
+                        if stats.formReports.count > reports.count {
                             history
                         }
                     }
@@ -200,6 +171,7 @@ struct CoachView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
+                .readableColumn()
             }
             .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)
@@ -215,16 +187,7 @@ struct CoachView: View {
         .padding(.horizontal, 4)
     }
 
-    /// Quietly says how many free reviews are still to come — the only
-    /// mention of the free allowance anywhere, and only while it applies.
-    private var subtitle: String {
-        if !storeManager.hasProFeatures {
-            let left = storeManager.freeCoachReportsLeft(reportsOnRecord: stats.formReports.count)
-            if left == 1 { return L("Your next review is on the house.") }
-            if left > 1 { return L("Your next %d reviews are on the house.", left) }
-        }
-        return L("One clear tip after every workout.")
-    }
+    private var subtitle: String { L("One clear tip after every workout.") }
 
     private var emptyState: some View {
         VStack(spacing: 12) {
@@ -235,7 +198,7 @@ struct CoachView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button { router.startPractice(.pushup, store: storeManager) } label: {
+            Button { router.practice = .pushup } label: {
                 Text(L("Try push-ups now"))
             }
             .buttonStyle(BubbleButtonStyle(compact: true))
@@ -376,6 +339,7 @@ private struct CoachChatView: View {
                             }
                         }
                         .padding()
+                        .readableColumn()
                     }
                     .scrollDismissesKeyboard(.interactively)
                     .onChange(of: model.messages.count) { _, _ in
@@ -389,6 +353,7 @@ private struct CoachChatView: View {
                 }
 
                 inputBar
+                    .readableColumn()
             }
         }
     }

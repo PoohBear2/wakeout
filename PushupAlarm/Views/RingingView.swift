@@ -29,8 +29,7 @@ struct RingingView: View {
                     // vibration pulse) going for the whole challenge — this
                     // is just the immediate first assertion when the cover lands.
                     RingtonePlayer.shared.startRinging(fileName: AlarmSound.resolve(alarm.sound).fileName,
-                                                       calm: alarm.isBedtime,
-                                                       fadeIn: TimeInterval(alarm.gentleWakeSeconds))
+                                                       calm: alarm.isBedtime)
                     if !alarm.isBedtime { vibrate() }
                 }
             }

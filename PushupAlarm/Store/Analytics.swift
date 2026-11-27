@@ -11,15 +11,16 @@ import RevenueCat
 
 /// The conversion funnel, instrumented (Milestone 13).
 ///
-/// Five numbers decide whether Wakeout makes money:
-///   install → finished onboarding → first alarm completed → saw paywall → paid
+/// Four numbers decide whether Wakeout makes money (there is no free tier:
+/// the paywall sits between onboarding and the app):
+///   install → finished onboarding → saw paywall → paid → first alarm completed
 /// plus D1/D7 retention (did they come back?). This type is the ONE place
 /// those events are logged, so call sites stay one-liners and the backend
 /// can change without touching them.
 ///
 /// Backends (both free at this scale, both optional — see ANALYTICS_SETUP.md):
 ///   • **Firebase Analytics** — funnel events, D1/D7 retention, cohorts.
-///   • **RevenueCat** (observer mode) — trial starts, trial→paid conversion,
+///   • **RevenueCat** (observer mode) — paid conversion,
 ///     churn, MRR. StoreKit 2 stays the purchase path; RevenueCat only
 ///     watches transactions, so nothing in `StoreManager` changes.
 ///
@@ -32,7 +33,7 @@ enum Analytics {
 
     /// RevenueCat ▸ Project ▸ API keys ▸ Apple App Store public key ("appl_…").
     /// Leave empty to skip RevenueCat entirely.
-    static let revenueCatAPIKey = ""
+    static let revenueCatAPIKey = "appl_RrmmyMqkoheaLnvNivIuKixOCsH"
 
     // MARK: - Events
 
@@ -47,20 +48,18 @@ enum Analytics {
         case alarmDone          = "alarm_completed"
         case paywallSeen        = "paywall_seen"
         case paywallDismissed   = "paywall_dismissed"
-        case trialStarted       = "trial_started"
         case purchased          = "purchase_completed"
         case restored           = "purchase_restored"
-        case freeAlarmSpent     = "free_alarm_spent"
         case workoutStarted     = "workout_started"
-        case freeWorkoutSpent   = "free_workout_spent"
-        case workoutLocked      = "workout_locked"
         case ratingPromptShown  = "rating_prompt_shown"
-        // Milestone 14 — onboarding quiz, exit intent, win-back
+        // Onboarding: one `onboarding_step` per screen shown (param `step`),
+        // the answers once they are all in, and the "your plan" screen.
+        case onboardingStep     = "onboarding_step"
         case quizAnswered       = "onboarding_quiz_answered"
         case planBuilt          = "onboarding_plan_built"
-        case exitIntentShown    = "paywall_exit_intent_shown"
-        case exitIntentAccepted = "paywall_exit_intent_accepted"
         case winBackShown       = "winback_offer_shown"
+        /// A lapsed subscriber switched their alarms off from the paywall.
+        case lapsedAlarmsOff    = "lapsed_alarms_turned_off"
     }
 
     /// Call once at launch, before the first event.
@@ -112,8 +111,8 @@ enum Analytics {
     }
 
     /// Subscription state for RevenueCat's charts (observer mode syncs the
-    /// transactions itself; this only labels the user as Pro/free in
-    /// Firebase so retention can be split by tier).
+    /// transactions itself; this only labels the user as paying or not in
+    /// Firebase so retention can be split by it).
     static func setIsPro(_ isPro: Bool) {
         #if canImport(FirebaseAnalytics)
         FirebaseAnalytics.Analytics.setUserProperty(isPro ? "pro" : "free", forName: "tier")

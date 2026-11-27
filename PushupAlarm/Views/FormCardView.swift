@@ -7,13 +7,9 @@ import SwiftUI
 ///   • `CoachReportCard` — the full review of one session: grade, the one
 ///     tip, what went well, and the rep-by-rep depth strip.
 ///
-/// Everything shown comes from `FormReport`. The first few reviews are free
-/// in full (`StoreManager.freeCoachReports`). After that a free user still
-/// gets the grade and what went well on every session; only the CORRECTION
-/// ("one thing to fix") is Pro — and praise is never held back.
+/// Everything shown comes from `FormReport`.
 struct CoachTile: View {
     @EnvironmentObject private var stats: StatsStore
-    @EnvironmentObject private var storeManager: StoreManager
 
     private var report: FormReport? { stats.lastFormReport }
     var body: some View {
@@ -32,7 +28,6 @@ struct CoachTile: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            if locked { ProBadge(compact: true) }
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.tertiary)
@@ -46,13 +41,7 @@ struct CoachTile: View {
 
     private var headline: String {
         guard let report else { return L("Your coach is ready") }
-        return locked ? L("New coach tip ready") : report.tip.shortLabel
-    }
-
-    /// Praise is never held back — only a correction can be a Pro tip.
-    private var locked: Bool {
-        guard let report, !report.tip.isPraise else { return false }
-        return storeManager.isCoachLocked(reportsOnRecord: stats.formReports.count)
+        return report.tip.shortLabel
     }
 
     private var caption: String {
@@ -64,9 +53,6 @@ struct CoachTile: View {
 /// One session's review.
 struct CoachReportCard: View {
     let report: FormReport
-    /// Cover the detail (the tip, the wins, the strip) and offer the unlock.
-    var locked = false
-    var onUnlock: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -92,11 +78,7 @@ struct CoachReportCard: View {
                 }
             }
 
-            if locked {
-                lockedBody
-            } else {
-                detail
-            }
+            detail
         }
         .bubbleCard(cornerRadius: 24, padding: 16)
     }
@@ -126,38 +108,6 @@ struct CoachReportCard: View {
             if let hold = report.hold {
                 holdStrip(hold)
             }
-        }
-    }
-
-    /// A Pro review for a free user: the grade and what went well are
-    /// shown as they are — only the correction is held back, under one
-    /// clear line saying it is there.
-    private var lockedBody: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !report.wins.isEmpty {
-                FlowChips(items: report.wins.map(\.label))
-            }
-            Button { onUnlock?() } label: {
-                HStack(spacing: 10) {
-                    Text("🎯")
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(L("One thing to fix next time"))
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(.primary)
-                        Text(L("See your coach's tip"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 4)
-                    ProBadge()
-                }
-                .padding(.horizontal, 12).padding(.vertical, 10)
-                .frame(maxWidth: .infinity)
-                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 16))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L("Coach tip, locked. Unlock with Pro."))
         }
     }
 
@@ -270,7 +220,7 @@ struct FlowChips: View {
                                                tip: .goDeeper, wins: [.controlled, .evenDepth]))
             CoachReportCard(report: FormReport(date: Date(), exercise: .plank, reps: [],
                                                hold: HoldForm(total: 45, segments: [20, 15, 10], sagSeconds: 12, pikeSeconds: 0),
-                                               score: 71, tip: .hipsSagging), locked: true)
+                                               score: 71, tip: .hipsSagging))
         }
         .padding()
     }
