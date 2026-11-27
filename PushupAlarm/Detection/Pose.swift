@@ -61,6 +61,10 @@ struct PoseFrame {
     /// appears upright).
     var width: Double
     var height: Double
+    /// Joints the stabilizer is carrying on their last position because
+    /// this frame did not show them (see `PoseStabilizer`). Good enough to
+    /// bridge a flicker; not evidence of where the joint is NOW.
+    var coasting: Set<Joint> = []
 
     var aspect: Double { height > 0 ? width / height : 1 }
 
@@ -105,6 +109,31 @@ struct PoseFrame {
         if let p, let q { return Vec.mid(p, q) }
         return p ?? q
     }
+
+    /// Is there really a person in this frame?
+    ///
+    /// The model ALWAYS returns 17 points: pointed at an empty room it
+    /// scatters them over the furniture with low scores, and now and then
+    /// a couple of them score well. Field report: jumping jacks counted
+    /// with nobody in the picture. So before any rule looks at any joint,
+    /// the frame as a whole has to look like a body: a shoulder and a hip
+    /// the model is sure of, and most of the twelve body joints at least
+    /// plausibly placed inside the picture.
+    var hasPerson: Bool {
+        func sure(_ a: Joint, _ b: Joint, _ score: Double) -> Bool {
+            pt(a, minScore: score) != nil || pt(b, minScore: score) != nil
+        }
+        // Half the body joints is enough: mid-rep, limbs blur and hide
+        // behind each other, and a real person must not flicker out.
+        guard sure(.leftShoulder, .rightShoulder, 0.3), sure(.leftHip, .rightHip, 0.25) else { return false }
+        let found = PoseFrame.bodyJoints.filter { pt($0, minScore: 0.2, margin: 0.08) != nil }.count
+        return found >= 6
+    }
+
+    static let bodyJoints: [Joint] = [
+        .leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist,
+        .leftHip, .rightHip, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle,
+    ]
 
     /// MoveNet's scores stay meaningful without a visible face, so a real
     /// gate is safe; 0.25 sits between Google's samples (0.3) and the floor

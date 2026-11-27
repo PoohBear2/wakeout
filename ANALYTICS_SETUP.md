@@ -1,4 +1,8 @@
-# Conversion funnel + free trial — setup (Milestone 13)
+# Conversion funnel — setup (Milestone 13)
+
+> **Superseded (Oct 28 2026): Wakeout has NO free trial and no free tier.**
+> The trial and free-alarm pieces described below were removed from the app.
+> Do not create an introductory offer in App Store Connect.
 
 What's in the code now (no setup needed):
 
@@ -16,17 +20,16 @@ What's in the code now (no setup needed):
   paywall_dismissed, trial_started, purchase_completed, free_alarm_spent.
   In DEBUG they print to the console (📊) even with nothing installed.
 
-## 1. App Store Connect — the real trial (required before shipping)
+## 1. App Store Connect — no introductory offer
 
-My Apps ▸ Wakeout ▸ Subscriptions ▸ Pro ▸ **Pro Yearly** ▸ Subscription Prices
-▸ Introductory Offers ▸ **+** ▸ all countries ▸ Free ▸ **1 week** ▸ no end date.
-Without this, production users never see the trial (the paywall falls back
-to "Unlock Yearly" automatically — nothing breaks).
+My Apps ▸ Wakeout ▸ Subscriptions ▸ Pro ▸ **Pro Yearly** / **Pro Monthly** ▸
+Subscription Prices ▸ Introductory Offers must be **empty**. Delete any offer
+found there.
 
 **Lifetime:** the paywall also sells `com.jerryzhou.PushupAlarm.pro.lifetime`
 again (third card, "Pay once · yours forever"). In App Store Connect ▸
-In-App Purchases ▸ Pro Lifetime: set its price (the test config uses $59.99,
-≈2× yearly) and make sure it's "Ready to Submit"/approved. Take it off sale
+In-App Purchases ▸ Pro Lifetime: set its price (the test config uses $99.99,
+2.5× the $39.99 yearly) and make sure it's "Ready to Submit"/approved. Take it off sale
 there any time — the card disappears on its own, no app update needed.
 
 ## 2. Firebase Analytics (free) — D1/D7 retention + funnel

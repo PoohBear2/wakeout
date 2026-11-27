@@ -42,6 +42,11 @@ final class ExerciseDetector: ObservableObject {
     /// Camera access is denied or restricted.
     @Published private(set) var cameraDenied = false
 
+    /// The raw keypoints of the latest frame, for the skeleton drawn over
+    /// the camera picture. A separate object so its 24 updates a second
+    /// redraw only the overlay, not the whole challenge screen.
+    let skeleton = SkeletonFeed()
+
     private(set) var exercise: Exercise = .pushup
     private var tracker: ExerciseTracking = PushupTracker(difficulty: .standard)
 
@@ -74,11 +79,14 @@ final class ExerciseDetector: ObservableObject {
                               violentRotation: 3.0, violentAcceleration: 1.0)
         case .jumpingJack, .highKnees, .burpee:
             // Landings travel through the floor into a leaning phone.
-            return MotionBars(rotation: 1.6, acceleration: 0.9, settle: 0.25, sustained: 1.0,
-                              violentRotation: 4.5, violentAcceleration: 2.0)
+            // Both ends of a jack ARE a landing, and a phone leaning on
+            // the floor feels every one. Only really picking the phone up
+            // and carrying it about pauses these.
+            return MotionBars(rotation: 4.0, acceleration: 2.5, settle: 0.1, sustained: 2.0,
+                              violentRotation: 9.0, violentAcceleration: 5.0)
         default:
-            return MotionBars(rotation: 1.2, acceleration: 0.5, settle: 0.35, sustained: 0.9,
-                              violentRotation: 3.5, violentAcceleration: 1.3)
+            return MotionBars(rotation: 1.5, acceleration: 0.7, settle: 0.3, sustained: 1.0,
+                              violentRotation: 4.0, violentAcceleration: 1.6)
         }
     }
 
@@ -89,6 +97,8 @@ final class ExerciseDetector: ObservableObject {
     /// The in-flight `start()` task, so `stop()` can cancel a camera start
     /// that hasn't finished yet (e.g. a quick appear → disappear).
     private var startTask: Task<Void, Never>?
+    /// iPad: keeps the detection frames upright (see `followHorizon`).
+    private var horizon: HorizonLevelRotation?
     private let videoQueue = DispatchQueue(label: "exercise.camera", qos: .userInitiated)
 
     private let motion = CMMotionManager()
@@ -168,6 +178,24 @@ final class ExerciseDetector: ObservableObject {
             }
             session = built
             isStarting = false
+            // The preview is a mirror; the detection frames are whatever
+            // the data connection says they are.
+            skeleton.flipped = built.outputs.first?.connection(with: .video)?.isVideoMirrored != true
+            followHorizon(in: built)
+        }
+    }
+
+    /// iPad only. The fixed angles above assume a portrait-locked phone in
+    /// one of two known placements; an iPad may be propped any way up (and
+    /// its camera sits on a different edge from model to model), so the
+    /// detection frames are kept level with the horizon by the system.
+    private func followHorizon(in session: AVCaptureSession) {
+        guard Layout.isPad,
+              let device = (session.inputs.first as? AVCaptureDeviceInput)?.device,
+              let connection = session.outputs.first?.connection(with: .video) else { return }
+        horizon = HorizonLevelRotation(device: device, previewLayer: nil) { [weak connection] angle in
+            guard let connection, connection.isVideoRotationAngleSupported(angle) else { return }
+            connection.videoRotationAngle = angle
         }
     }
 
@@ -180,6 +208,8 @@ final class ExerciseDetector: ObservableObject {
         }
         session = nil
         processor = nil
+        horizon = nil
+        skeleton.frame = nil
         isStarting = false
         #if DEBUG
         simulationTimer?.invalidate()
@@ -233,11 +263,64 @@ final class ExerciseDetector: ObservableObject {
 
     // MARK: - Session construction (off-main)
 
+    /// The front camera and format that see the most of the room.
+    ///
+    /// Every front camera the device has is considered (an ultra-wide where
+    /// there is one, not just "the" front camera), and among their formats
+    /// (≤ 1920 px on the long side, 30 fps capable):
+    ///   1. the largest field of view along the sensor's long side — the
+    ///      user's height with the phone upright;
+    ///   2. then the tallest picture along the short side: a 4:3 format
+    ///      sees a third more across than the 16:9 cut of the same sensor,
+    ///      which is where outstretched arms are (and, with the phone on
+    ///      its side for floor moves, where the user's height is);
+    ///   3. then the HIGHEST resolution. Many formats share the widest
+    ///      view, including tiny ones (e.g. 352×288) that look blurry blown
+    ///      up to full screen.
+    private nonisolated static func widestFrontCamera() -> (AVCaptureDevice, AVCaptureDevice.Format?)? {
+        let found = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInUltraWideCamera, .builtInWideAngleCamera, .builtInTrueDepthCamera],
+            mediaType: .video, position: .front).devices
+        var best: (device: AVCaptureDevice, format: AVCaptureDevice.Format, fov: Double, across: Double, pixels: Int)?
+        for device in found {
+            for format in device.formats {
+                let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                let long = Double(max(dims.width, dims.height)), short = Double(min(dims.width, dims.height))
+                guard long > 0, long <= 1920,
+                      format.videoSupportedFrameRateRanges.contains(where: { $0.maxFrameRate >= 30 }) else { continue }
+                let fov = Double(format.videoFieldOfView), across = short / long
+                let pixels = Int(dims.width) * Int(dims.height)
+                let better: Bool
+                if let best {
+                    if abs(fov - best.fov) > 0.1 { better = fov > best.fov }
+                    else if abs(across - best.across) > 0.01 { better = across > best.across }
+                    else { better = pixels > best.pixels }
+                } else {
+                    better = true
+                }
+                if better { best = (device, format, fov, across, pixels) }
+            }
+        }
+        if let best { return (best.device, best.format) }
+        // No format passed the filter: the plain front camera on a preset.
+        guard let device = found.first
+                ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) else { return nil }
+        return (device, nil)
+    }
+
     private nonisolated static func makeSession(processor: FrameProcessor, queue: DispatchQueue,
                                                 rotation: CGFloat) -> AVCaptureSession? {
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera,
-                                                   for: .video, position: .front),
+        guard let (device, widest) = widestFrontCamera(),
               let input = try? AVCaptureDeviceInput(device: device) else { return nil }
+
+        // Center Stage (iPad, and iPhones with the square front sensor)
+        // crops in on the user and re-frames as they move: a zoom nobody
+        // asked for, which cuts off feet and hands mid-set and shifts every
+        // measurement the tracker took at setup. The app takes the control
+        // and switches it off, so the whole sensor is used. (Class-wide
+        // settings; the mode has to be set before the switch.)
+        AVCaptureDevice.centerStageControlMode = .app
+        AVCaptureDevice.isCenterStageEnabled = false
 
         let session = AVCaptureSession()
         session.beginConfiguration()
@@ -253,24 +336,6 @@ final class ExerciseDetector: ObservableObject {
         guard session.canAddOutput(output) else { return nil }
         session.addOutput(output)
 
-        // Widest possible view: find the largest field of view the front
-        // camera offers (≤ 1080p, 30 fps capable), then — crucially — the
-        // HIGHEST-resolution format that has it. Many formats share the same
-        // widest FOV, including tiny ones (e.g. 352×288) that look blurry
-        // blown up to full screen; picking by FOV alone can land on those.
-        let candidates = device.formats.filter { format in
-            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            return max(dims.width, dims.height) <= 1920
-                && format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 30 }
-        }
-        let maxFOV = candidates.map(\.videoFieldOfView).max() ?? 0
-        let widest = candidates
-            .filter { $0.videoFieldOfView >= maxFOV - 0.1 }
-            .max { a, b in
-                let da = CMVideoFormatDescriptionGetDimensions(a.formatDescription)
-                let db = CMVideoFormatDescriptionGetDimensions(b.formatDescription)
-                return Int(da.width) * Int(da.height) < Int(db.width) * Int(db.height)
-            }
         if let widest {
             session.sessionPreset = .inputPriority
             do {
@@ -280,6 +345,7 @@ final class ExerciseDetector: ObservableObject {
                 // and every frame runs a Core ML pass.
                 device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 24)
                 device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 24)
+                // Zoomed all the way out.
                 device.videoZoomFactor = device.minAvailableVideoZoomFactor
                 device.unlockForConfiguration()
             } catch {
@@ -288,6 +354,14 @@ final class ExerciseDetector: ObservableObject {
         } else {
             session.sessionPreset = .hd1280x720
         }
+        #if DEBUG
+        let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        print(String(format: "📷 camera: %@ (%@) %dx%d, field of view %.1f°, zoom %.2f (min %.2f), center stage %@",
+                     device.localizedName, device.deviceType.rawValue, dims.width, dims.height,
+                     device.activeFormat.videoFieldOfView, device.videoZoomFactor,
+                     device.minAvailableVideoZoomFactor,
+                     AVCaptureDevice.isCenterStageEnabled ? "ON" : "off"))
+        #endif
 
         // Rotate the DETECTION buffers so the pose model sees the user
         // upright, with normalized coordinates y-up relative to the user.
@@ -311,6 +385,7 @@ final class ExerciseDetector: ObservableObject {
 
     private func ingest(_ frame: PoseFrame) {
         guard !isFinished else { return }
+        skeleton.frame = frame
         let steady = ProcessInfo.processInfo.systemUptime >= unsteadyUntil
         let events = tracker.ingest(frame, phoneSteady: steady, voidRep: motionVoidsRep)
         // The void is consumed once it has thrown the rep away, and expires
@@ -377,7 +452,10 @@ final class ExerciseDetector: ObservableObject {
                 pendingCueSince = time
             }
             if time - pendingCueSince < cuePatience, time >= pendingCueSince {
+                // …and the skeleton's colour waits with it, so one
+                // unreadable frame can't blink it white either.
                 shown.cue = state.cue
+                shown.bodyVisible = state.bodyVisible
             } else {
                 pendingCue = nil
             }
@@ -397,6 +475,14 @@ final class ExerciseDetector: ObservableObject {
     ///     -simulatePose good     honest reps until the target is met
     ///     -simulatePose sloppy   reps with a flaw the coach should catch
     ///     -simulatePose idle     in position, never moving
+    ///     -simulatePose fidget   in position, fidgeting, hovering part way
+    ///                            into the move, turning — never a rep. The
+    ///                            count must stay at 0 for the whole minute.
+    ///
+    /// `-simulateFraming noFeet | close | noHead` props the synthetic phone
+    /// so that part of the person is really outside the picture (feet below
+    /// the bottom edge; standing close, feet and raised hands out; head out
+    /// of the top) — the reps must still count. Default: everything in view.
     ///
     /// On the Simulator `good` is the default; on a device this only runs
     /// when the launch argument is given.
@@ -407,14 +493,16 @@ final class ExerciseDetector: ObservableObject {
         #endif
         guard let mode, mode != "off", simulationTimer == nil else { return mode != nil && mode != "off" }
 
-        let person = PoseSynth.person(for: exercise)
-        let camera = PoseSynth.camera(for: exercise, person: person)
+        let framing = UserDefaults.standard.string(forKey: "simulateFraming") ?? "full"
+        let (person, camera) = PoseSynth.framed(exercise, framing)
         let clip: SynthClip
         let sloppy = mode == "sloppy"
         if mode == "idle" {
             var c = SynthClip()
             c.hold(PoseSynth.rest(exercise, person), 600)
             clip = c
+        } else if mode == "fidget" {
+            clip = PoseSynth.fidgetSession(exercise, person: person, seconds: 60)
         } else if exercise.kind == .hold {
             let total = Double(min(targetAmount, 120))
             clip = PoseSynth.plankSession(person: person,
@@ -453,12 +541,32 @@ final class ExerciseDetector: ObservableObject {
                     index += 1
                     if self.isFinished { break }
                 }
+                // One line a script can read back (Simulator matrix): what
+                // the challenge has counted so far, whichever screen hosts it.
+                if index % 12 == 0 || self.isFinished {
+                    let s = self.tracker.state
+                    let line = "\(self.exercise.rawValue) framing=\(framing) pose=\(mode) target=\(self.targetAmount) "
+                        + "count=\(s.count) held=\(Int(s.heldSeconds)) tracking=\(s.isTracking) cue=\(s.cue) finished=\(self.isFinished)\n"
+                    try? line.write(toFile: NSTemporaryDirectory() + "simstatus.txt", atomically: true, encoding: .utf8)
+                }
                 if index >= frames.count { timer.invalidate() }
             }
         }
         return true
     }
     #endif
+}
+
+// MARK: - Skeleton feed
+
+/// What the skeleton overlay draws: the latest pose frame, straight from
+/// the model.
+@MainActor
+final class SkeletonFeed: ObservableObject {
+    @Published var frame: PoseFrame?
+    /// The detection frames are the mirror image of the on-screen preview
+    /// (the front camera's preview is mirrored, its data output is not).
+    var flipped = true
 }
 
 // MARK: - Frame processor (video queue)

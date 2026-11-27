@@ -329,6 +329,14 @@ struct SynthNoise {
     var outlier = 0.004
     /// Joints that are always hidden (occlusion scenarios).
     var hidden: Set<Joint> = []
+    /// What the model does with a joint that is outside the picture.
+    /// Measured on real footage with the feet cropped out: it does NOT
+    /// place the joint where it would be. It pins it just inside the edge
+    /// it left by (1–5% in), and although it is usually unsure, on a fair
+    /// share of frames it scores the guess 0.15–0.3 — enough to pass a
+    /// leg-joint gate. `false` gives the old, easier behaviour (the true
+    /// position, always a low score).
+    var pinsCutoff = true
 
     static let clean = SynthNoise(jitter: 0, dropout: 0, outlier: 0)
     static let typical = SynthNoise()
@@ -381,6 +389,12 @@ struct SynthClip {
         return out
     }
 
+    /// The joint each limb joint hangs off (see `SynthNoise.pinsCutoff`).
+    static let parent: [Joint: Joint] = [
+        .leftAnkle: .leftKnee, .rightAnkle: .rightKnee, .leftKnee: .leftHip, .rightKnee: .rightHip,
+        .leftWrist: .leftElbow, .rightWrist: .rightElbow, .leftElbow: .leftShoulder, .rightElbow: .rightShoulder,
+    ]
+
     static func frame(_ body: SynthBody, camera: SynthCamera, noise: SynthNoise,
                       time: Double, rng: inout SplitMix64) -> PoseFrame {
         var points: [Keypoint] = []
@@ -400,6 +414,21 @@ struct SynthClip {
             if !inside {
                 // The model extrapolates cut-off joints, unsure of itself.
                 score = pr.inFront ? rng.uniform(0.05, 0.22) : 0.02
+                if noise.pinsCutoff, pr.inFront {
+                    let inset = rng.uniform(0.01, 0.05)
+                    // …and it hangs the guess off the last joint it CAN
+                    // see: a cut-off ankle sits straight under its knee,
+                    // whatever the foot is really doing.
+                    if let parent = SynthClip.parent[joint] {
+                        let pp = projected[parent.rawValue]
+                        if pp.inFront, (0.0...1.0).contains(pp.x), (0.0...1.0).contains(pp.y) {
+                            x = pp.x + rng.gauss() * noise.jitter * scale / aspect
+                        }
+                    }
+                    x = min(max(x, inset * 0.5), 1 - inset * 0.5)
+                    y = min(max(y, inset), 1 - inset)
+                    score = rng.uniform() < 0.25 ? rng.uniform(0.15, 0.32) : rng.uniform(0.03, 0.15)
+                }
             }
             if noise.hidden.contains(joint) { score = rng.uniform(0.02, 0.15) }
             if rng.uniform() < noise.dropout { score = rng.uniform(0.03, 0.2) }
@@ -439,6 +468,47 @@ enum PoseSynth {
             var c = SynthCamera.landscape()
             c.aim(atHeight: exercise == .pushup ? 0.30 : 0.34, distance: person.gz)
             return c
+        }
+    }
+
+    /// A person and a phone propped so that part of them is really outside
+    /// the picture (the DEBUG simulator's `-simulateFraming`):
+    ///   "noFeet"  the feet are past the edge (below it for standing moves,
+    ///             off the side for floor moves);
+    ///   "close"   standing close: feet out, and hands out when raised;
+    ///   "noHead"  the head is out (top edge, or the side for floor moves).
+    /// Anything else: everything in view.
+    static func framed(_ exercise: Exercise, _ framing: String) -> (SynthPerson, SynthCamera) {
+        var p = person(for: exercise)
+        func at(_ body: SynthBody, _ j: Joint, _ c: SynthCamera) -> (x: Double, y: Double) {
+            let q = c.project(body[j.rawValue])
+            return (q.x, q.y)
+        }
+        switch (exercise.placement, framing) {
+        case (.portrait, "noFeet"), (.portrait, "close"):
+            if framing == "close" { p.gz *= 0.55 }
+            var c = camera(for: exercise, person: p)
+            for _ in 0..<600 where at(p.standing(), .leftAnkle, c).y > -0.06 { c.pitch += 0.004 }
+            return (p, c)
+        case (.portrait, "noHead"):
+            p.gz *= 0.6
+            var c = camera(for: exercise, person: p)
+            for _ in 0..<600 where at(p.standing(), .nose, c).y < 1.02 { c.pitch -= 0.004 }
+            return (p, c)
+        case (.landscape, "noFeet"), (.landscape, "close"), (.landscape, "noHead"):
+            let c = camera(for: exercise, person: p)
+            guard exercise != .pushup else { return (p, c) }
+            let joint: Joint = framing == "noHead" ? .nose : .leftAnkle
+            let body = rest(exercise, p)
+            let toLeft = at(body, joint, c).x < at(body, .leftHip, c).x
+            for _ in 0..<600 {
+                let x = at(rest(exercise, p), joint, c).x
+                if toLeft ? x < -0.03 : x > 1.03 { break }
+                p.gx += toLeft ? -0.01 : 0.01
+            }
+            return (p, c)
+        default:
+            return (p, camera(for: exercise, person: p))
         }
     }
 
@@ -503,6 +573,68 @@ enum PoseSynth {
             if rep.pauseNear > 0 { clip.hold(start, rep.pauseNear) }
         }
         clip.hold(start, 0.6)
+        return clip
+    }
+
+    /// Someone in position who never completes a rep: shifting their
+    /// weight, gesturing, leaning, shuffling their feet, sinking part way
+    /// into the move and hovering there, turning to look round the room.
+    /// The count must stay at zero (a hold must bank no time). Drives
+    /// `-simulatePose fidget` so that can be watched on the Simulator.
+    static func fidgetSession(_ exercise: Exercise, person: SynthPerson? = nil,
+                              seconds: Double = 60, seed: UInt64 = 7) -> SynthClip {
+        let p = person ?? self.person(for: exercise)
+        var g = SplitMix64(seed: seed)
+        var clip = SynthClip()
+        clip.hold(rest(exercise, p), 1.6)
+        var t = 0.0
+        while t < seconds {
+            let step = g.uniform(0.35, 1.2)
+            let body: SynthBody
+            switch exercise {
+            case .pushup:
+                // Top of a pushup, elbows bending a little, head bobbing.
+                body = p.pushup(depth: g.uniform(0, 0.2))
+            case .situp:
+                // Lying back, lifting the head and shoulders a touch.
+                body = p.situp(angle: g.uniform(6, 22))
+            case .plank:
+                // Lying flat, shuffling.
+                var q = p
+                q.gx += g.uniform(-0.05, 0.05)
+                body = q.plank(propped: g.uniform(0, 0.25))
+            default:
+                var q = p
+                q.gx += g.uniform(-0.08, 0.08)
+                let hover = g.uniform() < 0.3
+                if hover, exercise == .burpee {
+                    // A burpee's far end is the floor whatever the depth;
+                    // part way there is a crouch.
+                    let d = g.uniform(0.15, 0.3)
+                    body = q.standing(hipDrop: d * q.thigh * 0.9, hipBack: 0.2 * d, lean: d)
+                } else if hover {
+                    // Part way into the move (about a third), hovering.
+                    body = peak(exercise, q, depth: g.uniform(0.15, 0.3))
+                } else {
+                    let standing = q.standing(hipDrop: g.uniform(0, 0.05), hipBack: g.uniform(-0.04, 0.04),
+                                              lean: g.uniform(-0.08, 0.25), stance: p.hw * g.uniform(1.0, 2.2),
+                                              armAngle: g.uniform(0.05, 1.7))
+                    if g.uniform() < 0.15 {
+                        // Turn to look at something.
+                        let a = g.uniform(0.5, 1.4) * (g.uniform() < 0.5 ? 1 : -1)
+                        body = standing.map { v in
+                            let dx = v.x - q.gx, dz = v.z - q.gz
+                            return V3(x: q.gx + dx * cos(a) - dz * sin(a), y: v.y, z: q.gz + dx * sin(a) + dz * cos(a))
+                        }
+                    } else {
+                        body = standing
+                    }
+                }
+            }
+            clip.move(to: body, step)
+            t += step
+        }
+        clip.hold(rest(exercise, p), 0.6)
         return clip
     }
 

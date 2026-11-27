@@ -2,7 +2,9 @@ import SwiftUI
 
 /// The challenge screen: the camera counts the alarm's exercise.
 ///
-/// The app stays PORTRAIT-locked and the camera preview is never rotated.
+/// On iPhone the app stays PORTRAIT-locked and the camera preview is never
+/// rotated. (On iPad the interface rotates freely; the preview and the
+/// detection frames follow the horizon — see `HorizonLevelRotation`.)
 /// What changes with the exercise is where the phone sits:
 ///
 ///   • Floor moves (pushups, plank, sit-ups) — phone propped on its side
@@ -39,15 +41,11 @@ struct ExerciseChallengeView: View {
     /// Called with the session's form report just before `onFinished`, and
     /// on an emergency exit / Finish if anything was measured.
     var onFormReport: ((FormReport) -> Void)?
-    /// If set, a delayed "I can't do this right now" exit appears.
+    /// If set, a delayed "Skip alarm" exit appears.
     var onEmergencyExit: (() -> Void)?
     /// Open-ended practice session: no target, the user decides when to stop.
     var isFreeWorkout: Bool = false
-    /// Practice, free tier: a small line under the counter ("Free practice
-    /// 1 of 2"). nil for Pro.
-    var freeWorkoutHint: String? = nil
-    /// Practice: the first rep (or the first seconds of a hold) just counted
-    /// — the moment a free practice is spent.
+    /// Practice: the first rep (or the first seconds of a hold) just counted.
     var onFreeWorkoutFirstRep: (() -> Void)?
     /// Practice ended via Finish — called with the amount done (reps or
     /// seconds), after the form report has been delivered.
@@ -65,8 +63,29 @@ struct ExerciseChallengeView: View {
     @State private var confirmingEmergency = false
     /// Brief green flash whenever a position is reached.
     @State private var hitFlash = false
+    /// The skeleton's colour answers one question: "am I in the picture?"
+    /// White until every body part this exercise needs is in frame, green
+    /// from then on — whether or not the user is in position yet (the
+    /// status pill says what to do next). Back to white the moment a
+    /// needed part leaves the frame.
+    private var seesEnough: Bool {
+        let s = detector.state
+        guard detector.phoneSteady, s.bodyVisible else { return false }
+        switch s.cue {
+        case .showWholeBody, .showFeet, .showArms, .roomOverhead, .comeCloser, .phoneMoving:
+            return false
+        default:
+            return true
+        }
+    }
 
-    private var landscape: Bool { exercise.placement == .landscape }
+    /// The how-to card is open (info button). Hidden unless asked for.
+    @State private var showGuide = false
+
+    /// Floor move on a PHONE: the HUD is drawn turned onto its side (see
+    /// above). An iPad's interface rotates by itself, so there the HUD is
+    /// always drawn as-is, whichever way the iPad is propped.
+    private var landscape: Bool { exercise.placement == .landscape && !Layout.isPad }
     private var isHold: Bool { exercise.kind == .hold }
 
     var body: some View {
@@ -81,6 +100,12 @@ struct ExerciseChallengeView: View {
                                startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea()
             }
+            // What the pose model sees, drawn on the user's own picture:
+            // green once it has locked on to them.
+            SkeletonOverlay(feed: detector.skeleton, sideways: landscape,
+                            color: seesEnough ? Color(red: 0.35, green: 0.95, blue: 0.55) : .white)
+                .ignoresSafeArea()
+
             // The season's particles drift over the camera feed — faint,
             // never in the way — in the same frame as the HUD.
             oriented {
@@ -199,6 +224,8 @@ struct ExerciseChallengeView: View {
                 counter
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
+                guideButton
+
                 VStack(spacing: 10) {
                     statusPill
                     HStack {
@@ -225,6 +252,7 @@ struct ExerciseChallengeView: View {
             }
         }
         .animation(.easeInOut(duration: 0.15), value: confirmingEmergency)
+        .animation(.easeInOut(duration: 0.18), value: showGuide)
     }
 
     /// The centre of the screen: what to do.
@@ -238,38 +266,40 @@ struct ExerciseChallengeView: View {
                 pose: detector.state.target == .peak ? .bottom : .top,
                 highlighted: detector.state.aligning || hitFlash
             )
-        } else if !detector.state.isTracking {
+        } else if showGuide {
+            // Asked for with the info button; a tap anywhere on it (or the
+            // button again) puts it away. Never shown unasked: the picture
+            // of the user is the thing they need to see.
             setupCard
+                .onTapGesture { showGuide = false }
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
-        } else {
-            // Counting: a small guide in the corner, out of the way of the
-            // user's own picture.
-            ExerciseFigure(exercise: exercise,
-                           progress: guideProgress,
-                           color: hitFlash ? .green : .white.opacity(0.92),
-                           lineWidth: 3.5,
-                           dashed: !hitFlash)
-                .frame(width: landscape ? 96 : 130, height: landscape ? 96 : 130)
-                .padding(10)
-                .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .shadow(color: .black.opacity(0.4), radius: 4)
-                // Bottom-left in both orientations: clear of the counter,
-                // the status pill, and (on its side) the Dynamic Island.
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                .padding(.leading, landscape ? 24 : 16)
-                .padding(.bottom, landscape ? 16 : 150)
-                .animation(.easeInOut(duration: 0.15), value: hitFlash)
-                .allowsHitTesting(false)
         }
     }
 
-    /// The pose the corner guide shows: the next end of the rep, or the
-    /// plank itself.
-    private var guideProgress: CGFloat? {
-        switch exercise {
-        case .plank:                   return 1
-        case .highKnees, .jumpingJack: return nil   // too fast to follow a target: just loop
-        default:                       return detector.state.target == .peak ? 1 : 0
+    /// Shows / hides the how-to card. Top-right of the HUD, which is a free
+    /// corner for every exercise in both orientations (close is top-left,
+    /// the count top-centre, status and Finish along the bottom).
+    @ViewBuilder
+    private var guideButton: some View {
+        if exercise != .pushup {
+            Button {
+                showGuide.toggle()
+            } label: {
+                Image(systemName: "info")
+                    .font(.headline.weight(.bold))
+                    .frame(width: 20, height: 20)
+                    .padding(12)
+                    .background {
+                        if showGuide {
+                            Circle().fill(.white)
+                        } else {
+                            Circle().fill(.ultraThinMaterial)
+                        }
+                    }
+                    .foregroundStyle(showGuide ? .black : .white)
+            }
+            .accessibilityLabel(L("How to do it"))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
     }
 
@@ -306,7 +336,6 @@ struct ExerciseChallengeView: View {
         )
         .animation(.easeInOut(duration: 0.2), value: locked)
         .padding(.horizontal, 24)
-        .allowsHitTesting(false)
     }
 
     // MARK: - Counter
@@ -331,12 +360,6 @@ struct ExerciseChallengeView: View {
                     .font(.caption.weight(.heavy))
                     .tracking(1.6)
                     .foregroundStyle(.white.opacity(0.85))
-            }
-            if isFreeWorkout, let freeWorkoutHint {
-                Label(freeWorkoutHint, systemImage: "gift.fill")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.ultraThinMaterial, in: Capsule())
             }
         }
         .foregroundStyle(.white)
@@ -386,15 +409,31 @@ struct ExerciseChallengeView: View {
         }
         switch detector.state.cue {
         case .go:
-            if exercise == .pushup { return (L("Elbows in view"), "checkmark.circle.fill", .good) }
+            // Everything is in view: say what to do NEXT, in two or three
+            // words, and flip the moment it is done.
             if isHold { return (L("Holding strong"), "checkmark.circle.fill", .good) }
-            return (L("Tracking you"), "checkmark.circle.fill", .good)
+            let out = detector.state.target == .peak
+            switch exercise {
+            case .pushup, .squat, .lunge, .plank:
+                return out ? (L("Go down"), "arrow.down", .good) : (L("Go up"), "arrow.up", .good)
+            case .jumpingJack:
+                return out ? (L("Arms up, feet apart"), "arrow.up", .good)
+                           : (L("Arms down, feet together"), "arrow.down", .good)
+            case .highKnees:
+                return (L("Knees up"), "arrow.up", .good)
+            case .burpee:
+                return out ? (L("Hands to the floor"), "arrow.down", .good) : (L("Stand up"), "arrow.up", .good)
+            case .situp:
+                return out ? (L("Sit up"), "arrow.up", .good) : (L("Lie back"), "arrow.down", .good)
+            }
         case .holdStart:
             return (L("Hold it there…"), "checkmark.circle.fill", .good)
         case .showWholeBody:
             return (L("Step back to fit in frame"), "arrow.up.left.and.arrow.down.right", .fix)
         case .showFeet:
-            return (L("Show your feet"), "shoeprints.fill", .fix)
+            // (The feet themselves are never required; this is the legs
+            // missing altogether — nothing below the hips in view.)
+            return (L("Show your knees"), "figure.stand", .fix)
         case .comeCloser:
             return (L("Come a little closer"), "arrow.down.right.and.arrow.up.left", .fix)
         case .showArms:
@@ -488,7 +527,7 @@ struct ExerciseChallengeView: View {
                 Button {
                     onEmergencyExit()
                 } label: {
-                    Text(L("Turn off alarm (counts as missed)"))
+                    Text(L("Turn off alarm"))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(ink.opacity(0.85))
                         .padding(.vertical, 10)
@@ -522,7 +561,7 @@ struct ExerciseChallengeView: View {
     private var emergencyButton: some View {
         if showEmergency, onEmergencyExit != nil {
             Button { confirmingEmergency = true } label: {
-                Text(L("I can’t do this right now"))
+                Text(L("Skip alarm"))
                     .font(.footnote.weight(.semibold))
                     .lineLimit(1)
                     .padding(.horizontal, 16).padding(.vertical, 10)
@@ -570,7 +609,7 @@ struct ExerciseChallengeView: View {
                         deliverFormReport()
                         onEmergencyExit?()
                     } label: {
-                        Text(L("Skip (breaks streak)"))
+                        Text(L("Skip"))
                             .font(.headline)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)

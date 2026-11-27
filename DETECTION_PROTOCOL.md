@@ -72,6 +72,70 @@ the rep's own range, so a pause at either end doesn't read as slow or fast.
 
 ---
 
+# v5.1 part of the body out of the picture (Nov 2026)
+
+Field report: "my whole body was in frame except my feet, I did jumping
+jacks, and nothing counted."
+
+**Root cause.** The pose model never says "not there". A joint that has
+left the picture comes back pinned just inside the edge it left by (ankles
+1–5% above the bottom edge, straight under the knees), and on a good share
+of frames with a score above the trackers' 0.15 gate. Those guesses were
+taken as sightings: the floor line jumped between the guess and the knee
+estimate so setup never settled, the "feet" never opened in a jumping jack,
+never lifted in a high knee, and read as "walked away" in a squat.
+Reproduced with the real model on a recording cropped just above the
+ankles: 0 squats counted where the uncropped picture counts 9.
+
+**The rule (`Feet`, ExerciseSpecs.swift).** An ankle is in view only if its
+knee is, it is clear of the bottom strip where guesses are put, and it is a
+real shin (≥ 0.62 of the leg's own length) below the knee. Anything else is
+"not in view", never a reason to refuse the pose. The same idea one joint
+up: a knee less than half a torso below its hip is the edge of the picture
+(`StandingPose.minThigh`).
+
+**What each exercise needs in view.**
+
+| Exercise | Needs | Does without |
+|---|---|---|
+| Push-ups | both arms | hips, legs |
+| Squats, lunges | shoulders, hips, a knee | feet (floor line = one shin below the knee) |
+| Jumping jacks | shoulders, hips, a knee, the hands SEEN going up | feet (leg spread read from the knees) |
+| High knees | hips, both knees | feet, shoulders (a knee must rise against the other knee) |
+| Burpees | shoulders or head, hips when standing | feet |
+| Sit-ups | shoulders, hips, a knee | feet, arms |
+| Plank | shoulders, hips, knees or feet, an arm | feet |
+
+Knees are the floor for standing moves: a torso alone cannot be told from
+someone sitting up in bed. Jumping jacks with no room above the head ask
+for it ("Step back: room for your arms") instead of guessing.
+
+**Also fixed on the way** (each found by the new tests):
+- stabilizer: three sightings no two of which agree are no sighting (two
+  wild guesses in a row used to hold a knee "up" for the two frames a rep
+  needs); joints coasting on an old sighting are marked (`PoseFrame.coasting`);
+- shoulders-follow share 0.5 → 0.35 (up close the lean toward the lens
+  lifts the shoulders in the picture; honest reps sat on the line);
+- sit-up: shoulders wider apart than the body is long is not a side view;
+- plank: propped-on-arms bar no longer shrinks with a truncated body, and
+  one frame back in pose does not cancel a drop.
+
+**Camera.** `ExerciseDetector.widestFrontCamera`: every front camera is
+considered (ultra-wide where there is one); widest field of view, then the
+tallest (4:3) picture, then resolution; zoom at minimum; Center Stage
+switched off so the picture is not cropped or re-framed mid-set. DEBUG
+builds log the choice ("📷 camera: …").
+
+**Tests.** DetectionTests §15 (every exercise × tier × cut: feet out, close
+up, head out, off to one side; standing/fidgeting under each cut; sitting
+up in bed; empty room with edge-pinned guesses), StressTests §11 (hover,
+fidget, slow and dropped frames with the feet out). `PoseSynth` pins
+cut-off joints the way the model does (`SynthNoise.pinsCutoff`). Simulator:
+`-simulateFraming noFeet | close | noHead`.
+
+**Not provable without a device:** which lens/format is chosen, that
+Center Stage stays off, and real-body accuracy at the new field of view.
+
 # v4.5 hands on the floor (Oct 2026)
 
 Field report: "air pushups" — hands held up off the floor, arms bending —

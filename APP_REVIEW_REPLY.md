@@ -44,8 +44,8 @@ Not applicable — Wakeout is not in a regulated industry and contains no protec
 
 Both purchases unlock the same "Pro" entitlement, which removes the free tier's limits (free users get one alarm, the Classic alarm sound, and summary stats):
 
-- **Pro Lifetime** (com.jerryzhou.PushupAlarm.pro.lifetime) — non-consumable, one-time $9.99 USD: unlimited alarms, the full alarm-sound library, and full stats, permanently.
-- **Pro Yearly** (com.jerryzhou.PushupAlarm.pro.yearly) — auto-renewable subscription, 1-year duration, $4.99 USD/year, in subscription group "Pro": the same features while the subscription is active. There is no introductory offer or free trial.
+- **Pro Lifetime** (com.jerryzhou.PushupAlarm.pro.lifetime) — non-consumable, one-time $99.99 USD: unlimited alarms, the full alarm-sound library, and full stats, permanently.
+- **Pro Yearly** (com.jerryzhou.PushupAlarm.pro.yearly) — auto-renewable subscription, 1-year duration, $39.99 USD/year, in subscription group "Pro": the same features while the subscription is active. There is no introductory offer or free trial.
 
 How to reach the purchase locations: from the main alarm list, tap "+" to add a second alarm (the free tier allows one), or open an alarm's sound picker and tap any locked sound — each presents the paywall, which displays both plans with title, duration, and price, a Restore Purchases button, and links to the Terms of Use (Apple's standard EULA) and our privacy policy (https://poohbear2.github.io/pushup-alarm/privacy-policy.html).
 

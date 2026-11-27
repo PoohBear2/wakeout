@@ -14,14 +14,13 @@ import UserNotifications
 ///   💬 Help          · FAQ, contact, legal
 struct SettingsView: View {
     @EnvironmentObject private var storeManager: StoreManager
-    @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var l10n: L10n
 
     @AppStorage(AppSettings.bedtimeEnabled) private var bedtimeEnabled = false
     @AppStorage(AppSettings.bedtimeHour) private var bedtimeHour = 22
     @AppStorage(AppSettings.bedtimeMinute) private var bedtimeMinute = 30
     @AppStorage(AppSettings.streakNudgeEnabled) private var streakNudgeEnabled = true
-    @AppStorage(AppSettings.appTheme) private var appTheme = "system"
+    @AppStorage(AppSettings.appTheme) private var appTheme = AppSettings.defaultTheme
     @AppStorage(Season.overrideKey) private var seasonOverride = ""
 
     var body: some View {
@@ -36,9 +35,7 @@ struct SettingsView: View {
                     VStack(spacing: 4) {
                         NavigationLink { BedtimeSettingsPage() } label: {
                             BubbleRow(emoji: "🌙", tint: .indigo, title: L("Bedtime wind-down"),
-                                      subtitle: bedtimeSummary) {
-                                if storeManager.isBedtimeLocked { ProBadge(compact: true) }
-                            }
+                                      subtitle: bedtimeSummary)
                         }
                         Divider().padding(.leading, 52)
                         NavigationLink { ReminderSettingsPage() } label: {
@@ -89,86 +86,42 @@ struct SettingsView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
+                .readableColumn()
             }
             .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)
-            // While the paywall sheet is up IT owns the error alert.
-            .storeErrorAlert(storeManager, enabled: router.paywall == nil)
+            .storeErrorAlert(storeManager)
         }
     }
 
     // MARK: - Pro
 
-    /// Your plan. For a free user: what Basic is, what Pro adds, one button.
-    /// For a subscriber: a thank-you and the manage link.
-    @ViewBuilder
+    /// Your plan: a thank-you and, for a subscription, the manage link.
     private var proCard: some View {
-        if storeManager.isPro {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    Text("👑").font(.title)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(L("Wakeout Pro is active"))
-                            .font(.headline.weight(.heavy))
-                        Text(L("Every exercise, every sound, every tip."))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if storeManager.isSubscriber {
-                    Link(L("Manage subscription"), destination: AppInfo.manageSubscriptionsURL)
-                        .font(.subheadline.weight(.semibold))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Text("👑").font(.title)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L("Wakeout Pro is active"))
+                        .font(.headline.weight(.heavy))
+                    Text(L("Every exercise, every sound, every tip."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .bubbleCard(cornerRadius: 24, padding: 16)
-        } else {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    Text("👑").font(.title)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(L("You're on Wakeout Basic"))
-                            .font(.headline.weight(.heavy))
-                        Text(L("Free forever: one alarm, push-ups, squats."))
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.9))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Text(L("Pro adds every exercise, 100+ sounds and your coach."))
-                    .font(.subheadline.weight(.medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                Button { router.paywall = .general } label: {
-                    Text(L("See Pro"))
-                        .font(.headline)
-                        .foregroundStyle(Theme.indigo)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(.white, in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                Button {
-                    Task { await storeManager.restore() }
-                } label: {
-                    Text(L("Restore Purchases"))
-                        .font(.footnote.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.plain)
+            if storeManager.isSubscriber {
+                Link(L("Manage subscription"), destination: AppInfo.manageSubscriptionsURL)
+                    .font(.subheadline.weight(.semibold))
             }
-            .foregroundStyle(.white)
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .shadow(color: Theme.indigo.opacity(0.3), radius: 14, y: 6)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .bubbleCard(cornerRadius: 24, padding: 16)
     }
 
     // MARK: - Summaries
 
     private var bedtimeSummary: String {
-        guard bedtimeEnabled, !storeManager.isBedtimeLocked else {
+        guard bedtimeEnabled else {
             return L("A few easy reps, then lights out.")
         }
         var c = DateComponents(); c.hour = bedtimeHour; c.minute = bedtimeMinute
@@ -207,6 +160,7 @@ private struct SettingsPage<Content: View>: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
+                .readableColumn()
         }
         .background(SeasonalBackdrop(subtle: true))
         .navigationTitle(title)
@@ -218,11 +172,9 @@ private struct SettingsPage<Content: View>: View {
 // MARK: - Bedtime
 
 /// The bedtime wind-down: a calm alarm at night that asks for a few easy
-/// reps before bed. Pro.
+/// reps before bed.
 private struct BedtimeSettingsPage: View {
-    @EnvironmentObject private var storeManager: StoreManager
     @EnvironmentObject private var engine: AlarmEngine
-    @EnvironmentObject private var router: AppRouter
 
     @AppStorage(AppSettings.bedtimeEnabled) private var bedtimeEnabled = false
     @AppStorage(AppSettings.bedtimeHour) private var bedtimeHour = 22
@@ -241,25 +193,14 @@ private struct BedtimeSettingsPage: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Toggle(isOn: Binding(
-                    get: { bedtimeEnabled && !storeManager.isBedtimeLocked },
-                    set: { on in
-                        if on, storeManager.isBedtimeLocked {
-                            router.paywall = .bedtime
-                        } else {
-                            bedtimeEnabled = on
-                        }
-                    })) {
-                    HStack(spacing: 8) {
-                        Text(L("Bedtime alarm")).font(.body.weight(.bold))
-                        if storeManager.isBedtimeLocked { ProBadge() }
-                    }
+                Toggle(isOn: $bedtimeEnabled) {
+                    Text(L("Bedtime alarm")).font(.body.weight(.bold))
                 }
                 .tint(season.accent)
             }
             .bubbleCard()
 
-            if bedtimeEnabled, !storeManager.isBedtimeLocked {
+            if bedtimeEnabled {
                 VStack(spacing: 12) {
                     DatePicker(L("Bedtime"), selection: bedtimeBinding, displayedComponents: .hourAndMinute)
                         .font(.body.weight(.semibold))
@@ -345,7 +286,7 @@ private struct ReminderSettingsPage: View {
                     Button {
                         PermissionsChecker.openSettings()
                     } label: {
-                        Label(L("Allow notifications in Settings"), systemImage: "bell.slash")
+                        Label(L("Open Settings"), systemImage: "bell.slash")
                             .font(.subheadline.weight(.semibold))
                     }
                 } else {
@@ -386,7 +327,7 @@ private struct ReminderSettingsPage: View {
 // MARK: - Look
 
 private struct LookSettingsPage: View {
-    @AppStorage(AppSettings.appTheme) private var appTheme = "system"
+    @AppStorage(AppSettings.appTheme) private var appTheme = AppSettings.defaultTheme
     /// Follow the calendar (the default) or pin a season to see its
     /// wallpaper, colours and sound shelves any time of year.
     @AppStorage(Season.overrideKey) private var seasonOverride = ""

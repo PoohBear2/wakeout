@@ -3,9 +3,8 @@ import CryptoKit
 
 /// Remote config + A/B experiments without an SDK (Milestone 14).
 ///
-/// Every conversion knob — what Basic includes, where the onboarding
-/// paywall sits, which paywall blocks show, social proof copy — reads from
-/// here instead of being hardcoded, so it can be changed by editing ONE
+/// The paywall's launch-price knobs read from here instead of being
+/// hardcoded, so they can be changed by editing ONE
 /// static JSON file (`site/config.json`, served by GitHub Pages) without an
 /// app update. Values ship with safe defaults, the last fetched copy is
 /// cached in `UserDefaults`, and a fresh copy is fetched on every launch.
@@ -20,16 +19,19 @@ import CryptoKit
 ///
 /// ```json
 /// {
-///   "freeExercises": ["pushup", "squat"],
-///   "freeCoachReports": 2,
+///   "launchPriceOffPercent": 40,
 ///   "experiments": {
-///     "free_exercises": {
-///       "variants": { "two": { "freeExercises": ["pushup", "squat"] },
-///                     "one": { "freeExercises": ["pushup"] } }
+///     "urgency": {
+///       "variants": { "none": { "urgencyLine": "" },
+///                     "line": { "urgencyLine": "Price goes up Dec 1" } }
 ///     }
 ///   }
 /// }
 /// ```
+///
+/// There is deliberately NO knob that softens the paywall (no free tier, no
+/// dismissible variant): the hard paywall is the only model, and keys from
+/// the old freemium config that may still be in the JSON are ignored.
 @MainActor
 final class RemoteConfig: ObservableObject {
     static let shared = RemoteConfig()
@@ -39,43 +41,9 @@ final class RemoteConfig: ObservableObject {
 
     // MARK: - Knobs (defaults = what ships if the fetch never succeeds)
 
-    /// LEGACY model switch. false (default) = freemium: the free alarm
-    /// always rings and Pro unlocks the extras. true = the older hard lock:
-    /// `freeAlarmLimit` alarms ring with everything unlocked, then no alarm
-    /// rings until the user subscribes.
-    @Published private(set) var hardLockAfterFreeAlarms = false
-    /// Legacy hard-lock model only: alarms that ring before the lock.
-    @Published private(set) var freeAlarmLimit = 2
-    /// Free "try it" practice sessions of Pro exercises.
-    @Published private(set) var freeWorkoutLimit = 2
-    /// The exercises Basic includes (raw `Exercise` names in the JSON).
-    @Published private(set) var freeExercises: Set<Exercise> = [.pushup, .squat]
-    /// Sessions that get the coach's full review for free.
-    @Published private(set) var freeCoachReports = 2
-    /// The first post-alarm offer follows this many beaten alarms.
-    @Published private(set) var proactiveOfferAfterAlarms = 3
-    /// Lifetime cap on offers the user didn't ask for (after onboarding).
-    @Published private(set) var proactiveOfferMax = 2
-    /// Minimum days between two such offers.
-    @Published private(set) var proactiveOfferMinDays = 5
-    /// Show the 3-question quiz + "building your plan" step in onboarding.
-    @Published private(set) var onboardingQuizEnabled = true
-    /// Present the onboarding paywall inside onboarding as its closing
-    /// screen, right after the permission prompts (true), or as a sheet
-    /// over the alarm list once onboarding has closed (false, the old
-    /// placement).
-    @Published private(set) var onboardingPaywallBeforePermissions = true
-    /// Paywall blocks.
-    @Published private(set) var paywallOutcomeFeatures = true
-    /// A "Leave without the launch price?" confirmation when the X is tapped on a
-    /// high-intent paywall (onboarding / post-alarm / locked).
-    @Published private(set) var exitIntentEnabled = true
-    /// After this many paywall dismissals the monthly plan is pre-selected
-    /// (lower commitment for someone who has said no to yearly twice).
-    @Published private(set) var dismissalsBeforeMonthlyDefault = 2
     /// The launch-price deadline. While this date is in the future the
-    /// paywall says "Launch price — goes up to <launchPriceNext> on <date>"
-    /// and the exit-intent asks "Leave without the launch price?". It MUST
+    /// paywall says "Launch price — goes up to <launchPriceNext> on <date>".
+    /// It MUST
     /// match a price increase actually scheduled in App Store Connect
     /// (Subscriptions ▸ Pro Yearly ▸ Subscription Prices ▸ Plan a Price
     /// Change, with "preserve current price for existing subscribers") —
@@ -84,21 +52,25 @@ final class RemoteConfig: ObservableObject {
     /// of that day in the user's time zone. The built-in default matches
     /// `site/config.json` so the first launch shows it even offline; set
     /// the key to "" in config.json to switch it off everywhere.
-    @Published private(set) var launchPriceEndsAt: Date? = RemoteConfig.endOfDay("2026-12-01")
-    /// The price after the deadline, as display text ("$29.99"). Shown
+    @Published private(set) var launchPriceEndsAt: Date? = nil
+    /// The price after the deadline, as display text ("$49.99"). Shown
     /// only when non-empty; storefront-specific amounts belong in
     /// App Store Connect, this is just the headline figure.
-    @Published private(set) var launchPriceNext = "$29.99"
-    /// The launch discount as a whole percent (17.99 vs 29.99 = 40). A
+    @Published private(set) var launchPriceNext = ""
+    /// The launch discount as a whole percent (39.99 vs 49.99 = 20). A
     /// config value rather than a computation so it's right in every
     /// storefront's currency. 0 hides the "n% OFF" badge.
-    @Published private(set) var launchPriceOffPercent = 40
+    @Published private(set) var launchPriceOffPercent = 0
     /// Optional one-liner under the plan cards.
     /// Keep it true; a fake countdown is worse than none.
     @Published private(set) var urgencyLine = ""
 
     /// True while the launch price is still on.
     var launchPriceActive: Bool {
+        #if DEBUG
+        // `-debugLaunchPriceOver 1`: see the paywall as it is after the deadline.
+        if UserDefaults.standard.bool(forKey: "debugLaunchPriceOver") { return false }
+        #endif
         guard let ends = launchPriceEndsAt else { return false }
         return Date() < ends
     }
@@ -155,25 +127,8 @@ final class RemoteConfig: ObservableObject {
         }
 
         func int(_ k: String, _ cur: Int) -> Int { (merged[k] as? NSNumber)?.intValue ?? cur }
-        func bool(_ k: String, _ cur: Bool) -> Bool { (merged[k] as? NSNumber)?.boolValue ?? cur }
         func str(_ k: String, _ cur: String) -> String { merged[k] as? String ?? cur }
 
-        hardLockAfterFreeAlarms = bool("hardLockAfterFreeAlarms", hardLockAfterFreeAlarms)
-        if let names = merged["freeExercises"] as? [String] {
-            let parsed = Set(names.compactMap { Exercise(rawValue: $0) })
-            if !parsed.isEmpty { freeExercises = parsed }
-        }
-        freeCoachReports = max(0, int("freeCoachReports", freeCoachReports))
-        proactiveOfferAfterAlarms = max(1, int("proactiveOfferAfterAlarms", proactiveOfferAfterAlarms))
-        proactiveOfferMax = max(0, int("proactiveOfferMax", proactiveOfferMax))
-        proactiveOfferMinDays = max(0, int("proactiveOfferMinDays", proactiveOfferMinDays))
-        freeAlarmLimit = max(1, int("freeAlarmLimit", freeAlarmLimit))
-        freeWorkoutLimit = max(0, int("freeWorkoutLimit", freeWorkoutLimit))
-        onboardingQuizEnabled = bool("onboardingQuizEnabled", onboardingQuizEnabled)
-        onboardingPaywallBeforePermissions = bool("onboardingPaywallBeforePermissions", onboardingPaywallBeforePermissions)
-        paywallOutcomeFeatures = bool("paywallOutcomeFeatures", paywallOutcomeFeatures)
-        exitIntentEnabled = bool("exitIntentEnabled", exitIntentEnabled)
-        dismissalsBeforeMonthlyDefault = max(0, int("dismissalsBeforeMonthlyDefault", dismissalsBeforeMonthlyDefault))
         urgencyLine = str("urgencyLine", urgencyLine)
         launchPriceNext = str("launchPriceNext", launchPriceNext)
         launchPriceOffPercent = max(0, min(99, int("launchPriceOffPercent", launchPriceOffPercent)))

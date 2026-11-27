@@ -6,31 +6,33 @@ import UserNotifications
 
 /// Handles all in-app purchases with StoreKit 2 (Milestone 6).
 ///
-/// Two auto-renewing subscriptions (one group) unlock the **Pro** entitlement:
-///   • **yearly** ($17.99/yr in the US, ~62% off monthly) — the hero plan, and
-///   • **monthly** ($3.99/mo in the US). Every storefront has its own price set in App Store Connect; the app never hardcodes one.
-/// There is NO free trial and no introductory offer (removed Oct 2026): the
-/// free alarms are the trial. A "launch price" deadline shown on the paywall
-/// comes from `RemoteConfig.launchPriceEndsAt` and must match a price
-/// increase scheduled in App Store Connect.
-/// Plus the **lifetime** non-consumable — pay once, Pro forever (price set
-/// in App Store Connect, $34.99 in the US since Oct 2026; early buyers paid a $9.99 Founder's price and keep
-/// it, of course).
-/// A user is Pro if they own the lifetime OR have an active subscription.
+/// Wakeout has NO free tier: the app is onboarding → a hard paywall → the
+/// app, and `isPro` is the one entitlement that opens it (`ContentView`
+/// decides what to show from it). Three products grant it:
+///   • **yearly** ($39.99/yr in the US) — the hero plan,
+///   • **monthly** ($4.99/mo in the US), both auto-renewing, one group, and
+///   • **lifetime** ($99.99 in the US) — a non-consumable, pay once.
+/// Yearly is eight months of monthly (33% off twelve): the ratio the plans
+/// have always had, so a change to one price means changing the other.
+/// Every storefront has its own price set in App Store Connect; the app
+/// never hardcodes one. There is no free trial / introductory offer on the
+/// products. A "launch price" deadline shown on the paywall comes from
+/// `RemoteConfig.launchPriceEndsAt` and must match a price increase
+/// scheduled in App Store Connect.
 ///
 /// StoreKit is the source of truth: `isPro` is derived from
 /// `StoreKit.Transaction.currentEntitlements`, and a background listener keeps it fresh
 /// (renewals, refunds, Ask-to-Buy approvals, purchases on other devices).
 ///
-/// This type also owns the app's **gating rules** — what is Basic (free)
-/// and what is Pro — so there's one place to change them (see "Gating
-/// rules" below).
+/// The entitlement gates the app's UI ONLY. Nothing in the alarm engine
+/// reads it: an alarm that is set rings, and can be beaten, even after the
+/// plan has lapsed.
 @MainActor
 final class StoreManager: ObservableObject {
     static let shared = StoreManager()
 
     enum ProductID {
-        /// The yearly plan ($17.99/yr) — the one yearly price, for everyone.
+        /// The yearly plan ($39.99/yr) — the one yearly price, for everyone.
         static let yearly   = "com.jerryzhou.PushupAlarm.pro.yearly"
         /// LEGACY: the short-lived $29.99/yr product from the Milestone 14
         /// "intro price with a countdown" experiment. Removed from sale in
@@ -43,235 +45,47 @@ final class StoreManager: ObservableObject {
         /// One-time purchase, Pro forever.
         static let lifetime = "com.jerryzhou.PushupAlarm.pro.lifetime"
         /// What the paywall sells.
-        /// Lifetime is no longer sold (Milestone 14) — it stays in `all` so
-        /// people who bought it keep Pro.
-        static let forSale: [String] = [yearly, monthly]
+        static let forSale: [String] = [yearly, monthly, lifetime]
         static let subscriptions: Set<String> = [yearly, yearlyStandard, monthly]
-        /// Everything that grants Pro (including the legacy lifetime).
+        /// Everything that grants Pro.
         static let all: [String] = [yearly, yearlyStandard, monthly, lifetime]
     }
 
-    // MARK: - Gating rules (single source of truth)
-    //
-    // Wakeout is FREEMIUM, the way the big alarm apps are:
-    //
-    //   Basic (free, forever)
-    //     • one alarm that ALWAYS rings — the free tier never stops an alarm
-    //     • the free exercises (push-ups and squats), every difficulty
-    //     • the Default sounds, gentle wake-up, labels, quick alarms
-    //     • streak and totals; unlimited practice of the free exercises
-    //     • the coach's full review of the first few sessions
-    //
-    //   Pro
-    //     • every exercise + "Surprise me"
-    //     • the whole sound library and your own songs
-    //     • the coach's review of every session, with history
-    //     • full stats, more alarms, wake-up check, the bedtime wind-down
-    //
-    // Nothing a free user set up ever silently breaks: if Pro lapses, an
-    // alarm that used a Pro exercise or sound still rings — with push-ups
-    // and the Classic tone (`effective(_:)`).
-    //
-    // `RemoteConfig.hardLockAfterFreeAlarms` (off by default) restores the
-    // older model — N free alarms with everything unlocked, then nothing
-    // rings until the user subscribes — without an app update.
+    // MARK: - Counters (analytics only)
 
-    /// The exercises Basic includes.
-    static var freeExercises: Set<Exercise> { RemoteConfig.shared.freeExercises }
+    /// Lifetime count of alarms that have rung on this install.
+    private var alarmsRung: Int
+    private static let alarmsRungKey = "freeAlarmsUsed.v2"   // key kept from the old model
 
-    /// How many wake-up alarms a free user may keep at once.
-    static let freeConcurrentAlarmLimit = 1
-
-    /// How many sessions get the coach's full review for free. Counted by
-    /// reports on record, so it needs no bookkeeping of its own.
-    static var freeCoachReports: Int { RemoteConfig.shared.freeCoachReports }
-
-    /// Free "try it" practice sessions of Pro exercises.
-    static var freeWorkoutLimit: Int { RemoteConfig.shared.freeWorkoutLimit }
-
-    /// Legacy hard-lock model only: alarms that ring before the lock.
-    static var freeAlarmLimit: Int { RemoteConfig.shared.freeAlarmLimit }
-
-    /// Pro, or (legacy hard-lock model) still inside the free alarms.
-    var hasProFeatures: Bool {
-        RemoteConfig.shared.hardLockAfterFreeAlarms ? !isLocked : isPro
-    }
-
-    func isExerciseLocked(_ exercise: Exercise) -> Bool {
-        !hasProFeatures && !Self.freeExercises.contains(exercise)
-    }
-
-    /// The Default shelf is free; everything else (and imported songs) is Pro.
-    func isSoundLocked(_ sound: AlarmSound) -> Bool {
-        !hasProFeatures && (sound.isCustom || sound.category != .default)
-    }
-
-    /// "Surprise me", wake-up check, the bedtime wind-down alarm.
-    var isSurpriseLocked: Bool { !hasProFeatures }
-    var isWakeCheckLocked: Bool { !hasProFeatures }
-    var isBedtimeLocked: Bool { !hasProFeatures }
-
-    /// The coach's detailed review. Free users get the first
-    /// `freeCoachReports` sessions in full; after that the newest review is
-    /// there but covered until they go Pro.
-    func isCoachLocked(reportsOnRecord: Int) -> Bool {
-        !hasProFeatures && reportsOnRecord > Self.freeCoachReports
-    }
-
-    /// Free coach reviews still to come (shown quietly on the Coach tab).
-    func freeCoachReportsLeft(reportsOnRecord: Int) -> Int {
-        max(0, Self.freeCoachReports - reportsOnRecord)
-    }
-
-    /// The detailed half of Stats (calendar, trends, form history).
-    var isStatsLocked: Bool { !hasProFeatures }
-
-    /// Whether the user may add another wake-up alarm given the current
-    /// count. Basic is a single alarm — Pro lifts the cap.
-    func canAddAlarm(currentCount: Int) -> Bool {
-        isPro || currentCount < Self.freeConcurrentAlarmLimit
-    }
-
-    /// The exercises a "Surprise me" alarm may draw from right now.
-    var surprisePool: [Exercise] {
-        Exercise.allCases.filter { !isExerciseLocked($0) }
-    }
-
-    /// The alarm as it will actually ring for THIS user: anything Pro on it
-    /// falls back to its free equivalent when the user isn't Pro, so a
-    /// lapsed plan can never leave someone without their alarm.
-    func effective(_ alarm: Alarm) -> Alarm {
-        guard !hasProFeatures else { return alarm }
-        var a = alarm
-        if isExerciseLocked(a.exercise) {
-            a.exercise = .pushup
-            a.amount = Exercise.pushup.defaultAmount(for: a.difficulty)
-        }
-        if isSoundLocked(AlarmSound.resolve(a.sound)) { a.sound = AlarmSound.default.id }
-        a.surprise = false
-        a.wakeCheckMinutes = 0
-        return a
-    }
-
-    /// Lifetime count of alarms that have rung on this install. Persisted
-    /// in `UserDefaults`, so deleting alarms doesn't reset it.
-    @Published private(set) var freeAlarmsUsed: Int
-
-    private static let freeAlarmsUsedKey = "freeAlarmsUsed.v2"
-
-    /// Lifetime count of free "try it" sessions STARTED on this install — a
-    /// session is spent the moment its first rep is counted, so opening the
-    /// camera and closing it again costs nothing.
-    @Published private(set) var freeWorkoutsUsed: Int
-    private static let freeWorkoutsUsedKey = "freeWorkoutsUsed.v1"
-
-    /// Set the first time this install sees an active Pro entitlement and
-    /// never cleared (win-back offers; the legacy lock).
+    /// Set the first time this install sees an active entitlement and never
+    /// cleared: tells a lapsed subscriber (paywall copy, win-back offer)
+    /// from someone who has never paid.
     @Published private(set) var hasEverBeenPro: Bool
     private static let hasEverBeenProKey = "hasEverBeenPro.v1"
 
-    /// LEGACY hard-lock model only (`RemoteConfig.hardLockAfterFreeAlarms`):
-    /// true when the user hasn't paid and either the free alarms are spent
-    /// or Pro has lapsed — no alarm is registered with the system until
-    /// they subscribe. Always false in the default freemium model.
-    var isLocked: Bool {
-        RemoteConfig.shared.hardLockAfterFreeAlarms
-            && !isPro && (hasEverBeenPro || freeAlarmsUsed >= Self.freeAlarmLimit)
-    }
-
-    /// Legacy hard-lock model: free alarms still to ring before the lock.
-    var freeAlarmsRemaining: Int {
-        hasEverBeenPro ? 0 : max(0, Self.freeAlarmLimit - freeAlarmsUsed)
-    }
-
-    /// Free "try it" sessions of Pro exercises still available.
-    var freeWorkoutsRemaining: Int {
-        max(0, Self.freeWorkoutLimit - freeWorkoutsUsed)
-    }
-
-    /// Whether practising `exercise` opens the camera (rather than the
-    /// paywall): always for a free exercise or a Pro user; for a Pro
-    /// exercise, while a free try is left.
-    func canPractice(_ exercise: Exercise) -> Bool {
-        !isExerciseLocked(exercise) || freeWorkoutsRemaining > 0
-    }
-
-    /// The first rep of a practice session was just counted. Only a free
-    /// user trying a PRO exercise spends a try.
+    /// The first rep of a practice session was just counted.
     func registerWorkoutStarted(_ exercise: Exercise = .pushup) {
         Analytics.log(.workoutStarted, ["is_pro": isPro, "exercise": exercise.rawValue])
-        guard isExerciseLocked(exercise) else { return }
-        freeWorkoutsUsed += 1
-        UserDefaults.standard.set(freeWorkoutsUsed, forKey: Self.freeWorkoutsUsedKey)
-        if freeWorkoutsUsed == Self.freeWorkoutLimit {
-            Analytics.log(.freeWorkoutSpent)
-        }
-    }
-
-    /// Sanity check at launch against the stats log, which records every
-    /// alarm that has ever rung on this install: the counter can never
-    /// claim MORE rings than are on record.
-    func reconcileFreeAlarms(ringsOnRecord: Int) {
-        let capped = max(0, min(freeAlarmsUsed, ringsOnRecord))
-        guard capped != freeAlarmsUsed else { return }
-        freeAlarmsUsed = capped
-        UserDefaults.standard.set(freeAlarmsUsed, forKey: Self.freeAlarmsUsedKey)
     }
 
     /// An alarm has just started ringing. Called once per occurrence by the
     /// engine.
     func registerAlarmRing() {
-        freeAlarmsUsed += 1
-        UserDefaults.standard.set(freeAlarmsUsed, forKey: Self.freeAlarmsUsedKey)
-        Analytics.log(.alarmRang, ["is_pro": isPro, "alarms_rung": freeAlarmsUsed])
-        if !isPro, RemoteConfig.shared.hardLockAfterFreeAlarms, freeAlarmsUsed == Self.freeAlarmLimit {
-            Analytics.log(.freeAlarmSpent)
-        }
-    }
-
-    // MARK: - Proactive offers (the ONLY paywalls the user didn't ask for)
-    //
-    // Every other paywall opens because the user tapped something marked
-    // Pro. These are the exceptions, and they are rationed hard so the app
-    // never nags: one at the end of onboarding, and after that at most
-    // `proactiveOfferMax` more in the app's lifetime, only right after a
-    // win (an alarm beaten), never closer together than
-    // `proactiveOfferMinDays`, and never once the user has said no twice.
-
-    private static let proactiveCountKey = "proactiveOffers.count"
-    private static let proactiveLastKey = "proactiveOffers.last"
-
-    /// Should the post-alarm offer follow this celebration?
-    /// - Parameter completedAlarms: alarms beaten so far, including this one.
-    func shouldOfferAfterAlarm(completedAlarms: Int) -> Bool {
-        guard !isPro else { return false }
-        if RemoteConfig.shared.hardLockAfterFreeAlarms { return isLocked }
-        let config = RemoteConfig.shared
-        let defaults = UserDefaults.standard
-        let shown = defaults.integer(forKey: Self.proactiveCountKey)
-        guard shown < config.proactiveOfferMax else { return false }
-        if let last = defaults.object(forKey: Self.proactiveLastKey) as? Date,
-           Date().timeIntervalSince(last) < Double(config.proactiveOfferMinDays) * 86_400 {
-            return false
-        }
-        // The first comes once the habit has had a few mornings to prove
-        // itself; any later one waits for a real milestone.
-        let first = config.proactiveOfferAfterAlarms
-        return shown == 0 ? completedAlarms >= first : completedAlarms >= first * 4
-    }
-
-    func noteProactiveOfferShown() {
-        let defaults = UserDefaults.standard
-        defaults.set(defaults.integer(forKey: Self.proactiveCountKey) + 1, forKey: Self.proactiveCountKey)
-        defaults.set(Date(), forKey: Self.proactiveLastKey)
+        alarmsRung += 1
+        UserDefaults.standard.set(alarmsRung, forKey: Self.alarmsRungKey)
+        Analytics.log(.alarmRang, ["is_pro": isPro, "alarms_rung": alarmsRung])
     }
 
     // MARK: - Published state
 
     @Published private(set) var products: [Product] = []
     @Published private(set) var isPro = false
+    /// False until StoreKit has answered once this launch. The root view
+    /// holds the launch screen until then, so a subscriber never sees the
+    /// paywall flash by (and a lapsed one never sees the app).
+    @Published private(set) var entitlementsLoaded = false
     /// True when the Pro entitlement comes from a subscription (yearly or
-    /// monthly, as opposed to the legacy lifetime unlock) — drives
+    /// monthly, as opposed to the lifetime unlock) — drives
     /// "Manage subscription".
     @Published private(set) var isSubscriber = false
     @Published var lastError: String?
@@ -285,14 +99,6 @@ final class StoreManager: ObservableObject {
         return yearly?.subscription?.winBackOffers.first
     }
 
-    /// How many times a paywall has been closed without a purchase.
-    var paywallDismissals: Int {
-        UserDefaults.standard.integer(forKey: AppSettings.paywallDismissals)
-    }
-    func notePaywallDismissed() {
-        UserDefaults.standard.set(paywallDismissals + 1, forKey: AppSettings.paywallDismissals)
-    }
-
     // MARK: - Products
 
     var yearly: Product?   { products.first { $0.id == ProductID.yearly } }
@@ -300,29 +106,52 @@ final class StoreManager: ObservableObject {
     var lifetime: Product? { products.first { $0.id == ProductID.lifetime } }
 
     private var updatesTask: Task<Void, Never>?
+    /// A purchase verified in this session. `currentEntitlements` can trail
+    /// the purchase sheet by a moment; without this the buyer would sit on
+    /// the paywall until the next launch. Dropped as soon as StoreKit's own
+    /// list carries an entitlement, or the purchase is refunded or expires.
+    private var justPurchased: StoreKit.Transaction?
+    /// The follow-up check scheduled while a renewal is in flight (see
+    /// `renewalInFlight`).
+    private var renewalRecheck: Task<Void, Never>?
+    /// How long past a period's end a renewing subscription keeps the app
+    /// open while the renewal's transaction is still on its way.
+    private static let renewalGrace: TimeInterval = 120
     private static let lastKnownProKey = "lastKnownIsPro.v1"
 
     private init() {
-        freeAlarmsUsed = UserDefaults.standard.integer(forKey: Self.freeAlarmsUsedKey)
-        freeWorkoutsUsed = UserDefaults.standard.integer(forKey: Self.freeWorkoutsUsedKey)
+        alarmsRung = UserDefaults.standard.integer(forKey: Self.alarmsRungKey)
         hasEverBeenPro = UserDefaults.standard.bool(forKey: Self.hasEverBeenProKey)
-        // Start from what StoreKit said last time: the real answer arrives
-        // a moment after launch (`refreshEntitlements`), and without this a
-        // subscriber would be treated as free for that moment — long enough
-        // for the alarm sync to swap their sounds out and back in.
+        // Start from what StoreKit said last time. The root view waits for
+        // the real answer (`entitlementsLoaded`); this is only what it falls
+        // back on if StoreKit is slow to give one (see `start`).
         isPro = UserDefaults.standard.bool(forKey: Self.lastKnownProKey)
         #if DEBUG
-        if DebugHooks.forcePro { isPro = true }   // `-debugPro 1`, from the first frame
+        if DebugHooks.forcePro {   // `-debugPro 1`, from the first frame
+            isPro = true
+            entitlementsLoaded = true
+        }
         #endif
         updatesTask = observeTransactionUpdates()
     }
 
     // MARK: - Lifecycle
 
-    /// Load products and refresh entitlements. Call once at launch.
+    /// Refresh entitlements and load products. Call once at launch.
+    ///
+    /// Entitlements FIRST: they come from the device's own StoreKit record
+    /// (no network needed) and the whole UI waits on them, while the product
+    /// list is a network fetch only the paywall needs. If StoreKit still
+    /// hasn't answered after a few seconds, stop holding the launch screen
+    /// and go with the last known answer; the real one corrects it when it
+    /// lands.
     func start() async {
-        await loadProducts()
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            self?.entitlementsLoaded = true
+        }
         await refreshEntitlements()
+        await loadProducts()
     }
 
     func loadProducts() async {
@@ -346,6 +175,7 @@ final class StoreManager: ObservableObject {
             case .success(let verification):
                 let transaction = try checkVerified(verification)
                 await transaction.finish()
+                justPurchased = transaction
                 await refreshEntitlements()
                 Analytics.log(.purchased,
                               ["product": product.id,
@@ -407,6 +237,30 @@ final class StoreManager: ObservableObject {
                 }
             }
         }
+        if active {
+            justPurchased = nil   // StoreKit's list has caught up
+        } else if let bought = justPurchased {
+            if Self.grantsPro(bought), !Self.hasExpired(bought) {
+                active = true
+                subscribed = ProductID.subscriptions.contains(bought.productID)
+            } else {
+                justPurchased = nil
+            }
+        }
+        // A subscriber is never put on the paywall at the turn of a billing
+        // period: if the period ended moments ago and the plan is renewing,
+        // stay open and look again once the renewal has had time to land.
+        renewalRecheck?.cancel()
+        renewalRecheck = nil
+        if !active, isPro, await renewalInFlight() {
+            active = true
+            subscribed = true
+            renewalRecheck = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled else { return }
+                await self?.refreshEntitlements()
+            }
+        }
 
         #if DEBUG
         print("🛒 refreshEntitlements → isPro=\(active) isSubscriber=\(subscribed)")
@@ -415,6 +269,7 @@ final class StoreManager: ObservableObject {
         if DebugHooks.forcePro { active = true }   // `-debugPro 1`
         #endif
         isPro = active
+        entitlementsLoaded = true
         UserDefaults.standard.set(active, forKey: Self.lastKnownProKey)
         isSubscriber = subscribed
         Analytics.setIsPro(active)
@@ -424,12 +279,50 @@ final class StoreManager: ObservableObject {
         }
     }
 
-    /// The ownership rule: one of our products, not refunded, and (for a
-    /// subscription) not past its expiry.
+    /// The ownership rule for a transaction StoreKit lists as a current
+    /// entitlement: one of our products, and not refunded.
+    ///
+    /// Expiry is deliberately NOT re-checked against the device clock here.
+    /// `currentEntitlements` only carries subscriptions StoreKit itself
+    /// holds to be active (subscribed, or in a billing grace period), and
+    /// at the turn of a period it can still list the transaction whose
+    /// `expirationDate` passed seconds ago while the renewal is on its way.
+    /// Second-guessing it put paying subscribers on the paywall (seen in
+    /// the sandbox, where a period lasts minutes; a wrong device clock
+    /// would do the same in production).
     nonisolated private static func grantsPro(_ t: StoreKit.Transaction) -> Bool {
-        guard ProductID.all.contains(t.productID), t.revocationDate == nil else { return false }
-        if let expires = t.expirationDate, expires <= Date() { return false }
-        return true
+        ProductID.all.contains(t.productID) && t.revocationDate == nil
+    }
+
+    /// For a transaction WE are holding on to (`justPurchased`), which
+    /// StoreKit is not vouching for at the moment.
+    nonisolated private static func hasExpired(_ t: StoreKit.Transaction) -> Bool {
+        if let expires = t.expirationDate { return expires <= Date() }
+        return false
+    }
+
+    /// True when a subscription's period ended within `renewalGrace` and it
+    /// is set to renew: the renewal's transaction is about to arrive, and
+    /// StoreKit's entitlement list can be empty for a moment in between.
+    /// Bounded by `renewalGrace`, so a plan that fails to renew (billing
+    /// problem) or was cancelled still lapses.
+    private func renewalInFlight() async -> Bool {
+        for id in ProductID.subscriptions {
+            guard case .verified(let t)? = await StoreKit.Transaction.latest(for: id),
+                  t.revocationDate == nil, !t.isUpgraded,
+                  let expires = t.expirationDate,
+                  Date().timeIntervalSince(expires) < Self.renewalGrace,
+                  let status = await t.subscriptionStatus,
+                  status.state != .revoked,
+                  case .verified(let renewal) = status.renewalInfo,
+                  renewal.willAutoRenew
+            else { continue }
+            #if DEBUG
+            print("🛒 \(id) expired \(expires), renewal in flight (state=\(status.state))")
+            #endif
+            return true
+        }
+        return false
     }
 
     /// `.utility`, not `.background`: a renewal / refund / Ask-to-Buy
@@ -441,9 +334,17 @@ final class StoreManager: ObservableObject {
                 guard let self else { continue }
                 if let transaction = try? self.checkVerified(update) {
                     await transaction.finish()
+                    await self.forget(revoked: transaction)
                     await self.refreshEntitlements()
                 }
             }
+        }
+    }
+
+    /// A refund of the purchase made this session ends its head start.
+    private func forget(revoked transaction: StoreKit.Transaction) {
+        if transaction.revocationDate != nil, transaction.productID == justPurchased?.productID {
+            justPurchased = nil
         }
     }
 
@@ -461,12 +362,11 @@ final class StoreManager: ObservableObject {
 
 extension View {
     /// Present `StoreManager.lastError` as an alert and clear it on dismiss.
-    /// One definition, so the two screens can't drift — and it should be
-    /// attached to ONE presented screen at a time (the paywall is a sheet
-    /// over Settings; Settings only attaches it while the paywall is down).
-    func storeErrorAlert(_ store: StoreManager, enabled: Bool = true) -> some View {
+    /// One definition, so the two screens can't drift. Settings and the
+    /// paywall are never on screen together, so each simply attaches it.
+    func storeErrorAlert(_ store: StoreManager) -> some View {
         alert(L("Something went wrong"),
-              isPresented: Binding(get: { enabled && store.lastError != nil },
+              isPresented: Binding(get: { store.lastError != nil },
                                    set: { if !$0 { store.lastError = nil } })) {
             Button(L("OK"), role: .cancel) { store.lastError = nil }
         } message: {

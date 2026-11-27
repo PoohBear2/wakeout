@@ -37,11 +37,52 @@ Yearly subscription inside the group:
 | Reference name | `Pro Yearly` |
 | Product ID | `com.jerryzhou.PushupAlarm.pro.yearly` |
 | Duration | 1 year |
-| Price | $4.99 (USD tier) |
+| Price | $39.99 (USD) |
 | Display name | `Pushup Alarm Pro — Yearly` |
 | Description | `Everything in Pushup Alarm Pro, billed yearly.` |
-| Introductory offer | Free trial · 1 week · no end date · all countries |
+| Introductory offer | **None** — Wakeout has no free trial; never add one |
 | Review screenshot | screenshot of the paywall (any size ASC accepts) |
+
+Monthly subscription inside the same group:
+
+| Field | Value |
+|---|---|
+| Reference name | `Pro Monthly` |
+| Product ID | `com.jerryzhou.PushupAlarm.pro.monthly` |
+| Duration | 1 month |
+| Price | $4.99 (USD) |
+| Introductory offer | **None** |
+
+### Current prices (set 2026-11-26)
+
+| Plan | US price | Notes |
+|---|---|---|
+| Monthly | **$4.99** | was $3.99 |
+| Yearly | **$39.99** | was $29.99. 8 × monthly = 33% off twelve months ($59.88), $3.33/mo |
+| Lifetime | $99.99 | unchanged |
+
+The app never hard-codes a price: the paywall shows whatever App Store
+Connect returns and works out "SAVE n%" itself. `PushupAlarm.storekit` is
+only the local test catalogue (Xcode / Simulator) and already has these
+numbers. **The real prices change only when you change them in App Store
+Connect:**
+
+1. App Store Connect ▸ Apps ▸ Wakeout ▸ Monetization ▸ **Subscriptions** ▸ group `Pro`.
+2. Open **Pro Monthly** ▸ Subscription Prices ▸ **+** (Plan a Price Change).
+   Base country United States, price **$4.99**. Let the other storefronts
+   follow the suggested equivalents (or set them by hand). Start date: today.
+3. Same for **Pro Yearly**: **$39.99**.
+4. On each, Apple asks what happens to people already subscribed:
+   - *Preserve current price for existing subscribers* — they keep paying
+     the old price; only new subscribers pay the new one. No emails, no
+     churn. Recommended.
+   - Otherwise existing subscribers are moved up, with Apple's notice (and,
+     for an increase this size, their consent — anyone who doesn't agree
+     lapses at renewal).
+5. Lifetime (Monetization ▸ In-App Purchases ▸ Pro Lifetime) stays $99.99;
+   check it says that.
+6. New-subscriber prices take effect within a few hours of the start date.
+   No app update or review is needed for a price change.
 
 ## 3. Lifetime (Monetization → In-App Purchases → +)
 
@@ -50,7 +91,7 @@ Yearly subscription inside the group:
 | Type | Non-Consumable |
 | Reference name | `Pro Lifetime` |
 | Product ID | `com.jerryzhou.PushupAlarm.pro.lifetime` |
-| Price | $9.99 |
+| Price | $99.99 |
 | Display name | `Pushup Alarm Pro — Lifetime` |
 | Description | `Unlock everything in Pushup Alarm, forever.` |
 | Review screenshot | screenshot of the paywall |
@@ -120,7 +161,7 @@ BUILD THE HABIT
 • Shareable workout cards for your wins
 
 PUSHUP ALARM PRO
-Go Pro with a yearly subscription (free trial included) or a one-time
+Go Pro with a yearly subscription or a one-time
 lifetime unlock: unlimited alarms, the full sound library, and full stats.
 
 Payment is charged to your Apple ID. Subscriptions auto-renew unless
@@ -158,9 +199,9 @@ To test quickly:
 2. Set an alarm 2 minutes out; lock the phone or quit the app.
 3. When it rings, slide "Do workout" — the challenge opens; either do
    pushups over the phone, or wait ~60 s and use the emergency exit
-   ("I can't do this right now") to end it.
+   ("Skip alarm") to end it.
 
-IAP: yearly auto-renewing subscription (1-week free trial) and lifetime
+IAP: yearly auto-renewing subscription (no free trial) and lifetime
 non-consumable both unlock the same "Pro" features. Restore is on the
 paywall.
 ```
@@ -186,8 +227,8 @@ paywall.
 1. ASC → Users and Access → Sandbox → add a tester (fresh email alias).
 2. iPhone: Settings → Developer → Sandbox Apple Account → sign in.
 3. Xcode scheme → StoreKit Configuration → **None**; run on device.
-4. Buy yearly (starts free trial) → verify Pro unlocks; trial converts in
-   minutes in sandbox; year renews hourly.
+4. Buy yearly (charged at once, no trial) → verify Pro unlocks; year renews
+   hourly in sandbox.
 5. Delete + reinstall → Restore Purchases → Pro returns.
 6. Separately: buy lifetime; verify Pro with subscription cancelled.
 
