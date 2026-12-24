@@ -88,6 +88,7 @@ struct SettingsView: View {
                 .padding(.bottom, 24)
                 .readableColumn()
             }
+            .softTabEdges()
             .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)
             .storeErrorAlert(storeManager)
@@ -162,6 +163,7 @@ private struct SettingsPage<Content: View>: View {
                 .padding(.bottom, 24)
                 .readableColumn()
         }
+        .softScrollEdges(reaching: .bottom)
         .background(SeasonalBackdrop(subtle: true))
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -444,3 +446,25 @@ private struct LanguageSettingsPage: View {
         .environmentObject(AppRouter())
         .environmentObject(L10n.shared)
 }
+
+#if DEBUG
+/// The pages behind Settings' rows, for `-debugScreen <name>`.
+struct DebugSettingsPages: View {
+    let name: String
+    var body: some View {
+        NavigationStack {
+            switch name {
+            case "bedtime":   BedtimeSettingsPage()
+            case "reminders": ReminderSettingsPage()
+            case "look":      LookSettingsPage()
+            case "language":  LanguageSettingsPage()
+            case "contact":   ContactView()
+            case "support":   SupportView()
+            case "terms":     TermsView()
+            case "privacy":   PrivacyPolicyView()
+            default:          HuntItemsView()
+            }
+        }
+    }
+}
+#endif

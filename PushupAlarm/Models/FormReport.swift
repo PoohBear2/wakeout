@@ -339,6 +339,8 @@ enum FormCoach {
 
     static func analyze(exercise: Exercise, reps: [RepForm], hold: HoldForm?,
                         at date: Date = Date()) -> FormReport? {
+        // Nobody needs their dancing corrected.
+        guard !exercise.isGame else { return nil }
         if exercise.kind == .hold {
             guard let hold, hold.total >= 1 else { return nil }
             return plank(hold, at: date)
@@ -352,7 +354,7 @@ enum FormCoach {
         case .highKnees:   return knees(reps, at: date)
         case .burpee:      return burpees(reps, at: date)
         case .situp:       return situps(reps, at: date)
-        case .plank:       return nil
+        case .plank, .flight, .dance, .hunt: return nil
         }
     }
 

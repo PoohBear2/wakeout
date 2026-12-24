@@ -13,6 +13,10 @@ swiftc -O -D DEBUG -o "$OUT" \
   "$ROOT/PushupAlarm/Detection/TrackerCore.swift" \
   "$ROOT/PushupAlarm/Detection/ExerciseSpecs.swift" \
   "$ROOT/PushupAlarm/Detection/PushupTracker.swift" \
+  "$ROOT/PushupAlarm/Detection/DanceTracker.swift" \
+  "$ROOT/PushupAlarm/Game/FlightGame.swift" \
+  "$ROOT/PushupAlarm/Game/HeadTracker.swift" \
+  "$ROOT/PushupAlarm/Game/FlightTracker.swift" \
   "$ROOT/PushupAlarm/Detection/PoseSynth.swift" \
   "$ROOT/PushupAlarm/Models/Exercise.swift" \
   "$ROOT/PushupAlarm/Models/FormReport.swift" \

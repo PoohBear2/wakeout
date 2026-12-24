@@ -3,6 +3,16 @@
     {
       "filename" : "icon-1024.png",
       "idiom" : "universal"
+    },
+    {
+      "appearances" : [
+        {
+          "appearance" : "luminosity",
+          "value" : "dark"
+        }
+      ],
+      "filename" : "icon-1024-dark.png",
+      "idiom" : "universal"
     }
   ],
   "info" : {

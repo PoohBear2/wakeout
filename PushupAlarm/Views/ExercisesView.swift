@@ -43,6 +43,7 @@ struct ExercisesView: View {
                 .padding(.bottom, 24)
                 .readableColumn(760)
             }
+            .softTabEdges()
             .background(SeasonalBackdrop(season: Season.current))
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $detail) { ExerciseDetailView(exercise: $0).pageSheet() }
@@ -67,13 +68,14 @@ private struct ExerciseCard: View {
                 .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
             if total > 0 {
-                Text(exercise.kind == .hold ? Exercise.durationText(total)
-                                            : L("%d done", total))
+                Text(exercise.kind == .hold || exercise.isGame ? exercise.totalText(total)
+                                                               : L("%d done", total))
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(exercise.tint)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // As tall as the tallest card in the row ("6 done" adds a line).
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .bubbleCard(cornerRadius: 24, padding: 14)
         .contentShape(RoundedRectangle(cornerRadius: 24))
         .accessibilityElement(children: .combine)
@@ -94,17 +96,23 @@ struct ExerciseDetailView: View {
                 VStack(spacing: 16) {
                     hero
                     howTo
-                    placement
-                    tiers
+                    if exercise == .hunt {
+                        HuntItemsCard()
+                    } else {
+                        placement
+                        tiers
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 150)
                 .readableColumn(Layout.narrowColumn)
             }
+            .softScrollEdges(tail: 112)
             .background(SeasonalBackdrop(subtle: true))
             .overlay(alignment: .bottom) { actions }
             .navigationTitle(exercise.title)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
@@ -118,17 +126,23 @@ struct ExerciseDetailView: View {
 
     private var hero: some View {
         VStack(spacing: 10) {
-            ExerciseFigure(exercise: exercise, color: .white, lineWidth: 6)
-                .frame(height: 190)
+            Group {
+                if exercise.isGame {
+                    GameFigure(exercise: exercise).frame(height: 214)
+                } else {
+                    ExerciseFigure(exercise: exercise, color: .white, lineWidth: 6)
+                        .frame(height: 190)
+                        .padding(.vertical, 12)
+                }
+            }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(exercise.gradient, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .background(exercise.gradient)
+                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                 .shadow(color: exercise.tint.opacity(0.35), radius: 16, y: 8)
             Text(exercise.tagline)
                 .font(.title3.weight(.heavy))
                 .multilineTextAlignment(.center)
-            Text(exercise.kind == .hold ? L("Counted in seconds. Breaks don't reset it.")
-                                        : L("The camera counts. Only clean reps count."))
+            Text(exercise.fairness)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

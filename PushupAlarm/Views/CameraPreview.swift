@@ -110,6 +110,10 @@ struct SkeletonOverlay: View {
     /// portrait-locked screen, top of the phone to their left.
     let sideways: Bool
     var color: Color = .white
+    /// Dance mode: head and shoulders are enough to be a person (the hips
+    /// may be below the picture), so only points the model is sure of are
+    /// drawn.
+    var upperBody = false
 
     private static let bones: [(Joint, Joint)] = [
         (.leftShoulder, .rightShoulder), (.leftHip, .rightHip),
@@ -127,11 +131,13 @@ struct SkeletonOverlay: View {
     private static let minScore = 0.15
 
     var body: some View {
-        let frame = feed.frame, flipped = feed.flipped, sideways = sideways, color = color
+        let frame = feed.frame, flipped = feed.flipped, sideways = sideways, color = color, upperBody = upperBody
         return Canvas { context, size in
             // No ghost limbs: with nobody in the picture the model still
             // returns points, and they must not be drawn as a body.
-            guard let frame, frame.width > 0, frame.height > 0, frame.hasPerson else { return }
+            guard let frame, frame.width > 0, frame.height > 0,
+                  upperBody ? frame.hasUpperBody : frame.hasPerson else { return }
+            let minScore = upperBody ? 0.32 : Self.minScore
             // The picture as the user sees themselves (upright): on its
             // side, that space is the screen turned a quarter.
             let viewW = sideways ? size.height : size.width
@@ -141,7 +147,7 @@ struct SkeletonOverlay: View {
 
             func point(_ joint: Joint) -> CGPoint? {
                 let k = frame[joint]
-                guard k.score >= Self.minScore else { return nil }
+                guard k.score >= minScore else { return nil }
                 let x = flipped ? 1 - k.x : k.x
                 let right = (viewW - drawnW) / 2 + x * drawnW          // from the user's left
                 let down = (viewH - drawnH) / 2 + (1 - k.y) * drawnH   // from the top

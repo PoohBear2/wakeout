@@ -130,6 +130,12 @@ struct PoseFrame {
         return found >= 6
     }
 
+    /// Head and both shoulders: all that dance mode and the flying game need.
+    var hasUpperBody: Bool {
+        pt(.leftShoulder, minScore: 0.30, margin: 0.04) != nil && pt(.rightShoulder, minScore: 0.30, margin: 0.04) != nil
+            && (pt(.nose, minScore: 0.30) != nil || mid(.leftEye, .rightEye, minScore: 0.30) != nil)
+    }
+
     static let bodyJoints: [Joint] = [
         .leftShoulder, .rightShoulder, .leftElbow, .rightElbow, .leftWrist, .rightWrist,
         .leftHip, .rightHip, .leftKnee, .rightKnee, .leftAnkle, .rightAnkle,

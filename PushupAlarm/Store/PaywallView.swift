@@ -75,6 +75,7 @@ struct PaywallView: View {
                 .padding(24)
                 .readableColumn(Layout.narrowColumn)
             }
+            .softScrollEdges(reaching: .bottom)
             .background(SeasonalBackdrop(subtle: true))
             .toolbar(.hidden, for: .navigationBar)
             // Don't replay an error from an earlier screen the moment we open.
@@ -173,7 +174,7 @@ struct PaywallView: View {
             FeatureRow(emoji: "🚫", title: L("No more snoozing"),
                        subtitle: L("Out of bed and moving before it stops."))
             FeatureRow(emoji: "🤸", title: L("Never the same morning twice"),
-                       subtitle: L("All 8 exercises, plus Surprise me."))
+                       subtitle: L("8 exercises, 3 games, plus Surprise me."))
             FeatureRow(emoji: "🎵", title: L("Wake up to anything"),
                        subtitle: L("100+ sounds, or your own songs."))
             FeatureRow(orb: true, title: L("Get better every day"),

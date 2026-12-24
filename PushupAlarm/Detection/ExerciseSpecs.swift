@@ -868,6 +868,11 @@ enum ExerciseTrackerFactory {
         case .burpee:      return RepTracker(spec: BurpeeSpec(difficulty: difficulty))
         case .situp:       return RepTracker(spec: SitupSpec(difficulty: difficulty))
         case .plank:       return HoldTracker(spec: PlankSpec(difficulty: difficulty))
+        case .flight:      return FlightTracker(difficulty: difficulty)
+        case .dance:       return DanceTracker(difficulty: difficulty)
+        // The hunt is judged from a photo (`ItemRecognizer`), never from a
+        // pose; its screen doesn't use a tracker at all.
+        case .hunt:        return DanceTracker(difficulty: difficulty)
         }
     }
 }

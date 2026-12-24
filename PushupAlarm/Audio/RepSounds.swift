@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 
-/// The two tiny feedback blips of the pushup challenge:
+/// The tiny feedback blips of the challenges:
 ///
 ///   • `bottom()` — a deeper, longer, very mellow ding the instant the
 ///     bottom position registers ("that one counted, now push back up").
@@ -27,6 +27,7 @@ final class RepSounds {
 
     private let bottomPlayer: AVAudioPlayer?
     private let repPlayer: AVAudioPlayer?
+    private let crashPlayer: AVAudioPlayer?
 
     private init() {
         // Bottom: the deeper, longer, softer ding — a mellow C5 bell that
@@ -38,6 +39,11 @@ final class RepSounds {
         // gentle marimba-like A5. Clearly different from the bottom bell.
         repPlayer = Self.makePlayer(
             start: 880.00, end: 880.00, duration: 0.42)      // A5, steady
+        // Flew into a pipe: a soft comic "bonk", falling a fifth.
+        crashPlayer = Self.makePlayer(
+            start: 330.00, end: 155.56, duration: 0.45,
+            decayRate: 7.0, partialRatio: 1.5, partialLevel: 0.30)
+        crashPlayer?.prepareToPlay()
         bottomPlayer?.prepareToPlay()
         repPlayer?.prepareToPlay()
     }
@@ -47,6 +53,9 @@ final class RepSounds {
 
     /// Check-off — back at the top, one rep counted.
     func rep() { play(repPlayer) }
+
+    /// Bonk — the flying game's crash; the score is back to zero.
+    func crash() { play(crashPlayer) }
 
     private func play(_ player: AVAudioPlayer?) {
         guard let player else { return }
@@ -118,7 +127,7 @@ final class RepSounds {
         samples.append(contentsOf: [Float](repeating: 0, count: Int(0.12 * sampleRate)))
 
         let data = wavData(samples: samples, sampleRate: Int(sampleRate))
-        return try? AVAudioPlayer(data: data, fileTypeHint: AVFileType.wav.rawValue)
+        return try? AppAudioPlayer(data: data, fileTypeHint: AVFileType.wav.rawValue)
     }
 
     /// Wrap raw mono float samples into a 16-bit PCM WAV blob.

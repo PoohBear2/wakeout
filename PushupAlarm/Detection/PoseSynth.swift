@@ -556,6 +556,8 @@ enum PoseSynth {
             return p.situp(angle: 8 + depth * 74)
         case .plank:
             return p.plank(propped: 1)
+        case .flight, .dance, .hunt:
+            return p.standing()   // the games have their own player: `PlaySynth`
         }
     }
 

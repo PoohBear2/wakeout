@@ -24,6 +24,8 @@ struct SetAlarmView: View {
     @State private var wakeCheckMinutes: Int
     /// Reps, or seconds for a hold.
     @State private var pushupCount: Int
+    /// Dance mode's music (see `DanceTrack`).
+    @State private var song: String
     @State private var soundID: String
     @State private var label: String
     @State private var previewing = false
@@ -43,6 +45,7 @@ struct SetAlarmView: View {
         var surprise: Bool
         var wakeCheckMinutes: Int
         var pushupCount: Int
+        var song: String
         var soundID: String
         var label: String
     }
@@ -55,7 +58,7 @@ struct SetAlarmView: View {
         return Snapshot(hour: comps.hour ?? 7, minute: comps.minute ?? 0,
                         repeatDays: repeatDays, difficulty: difficulty, exercise: exercise,
                         surprise: surprise, wakeCheckMinutes: wakeCheckMinutes,
-                        pushupCount: pushupCount, soundID: soundID,
+                        pushupCount: pushupCount, song: song, soundID: soundID,
                         label: label.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
@@ -95,6 +98,7 @@ struct SetAlarmView: View {
             amount = startExercise.defaultAmount(for: tier)
         }
         _pushupCount = State(initialValue: amount)
+        _song = State(initialValue: existing?.song ?? DanceTrack.mixID)
         _soundID = State(initialValue: AlarmSound.resolve(existing?.sound).id)
         _label = State(initialValue: existing?.label ?? "")
         opened = Snapshot(hour: comps.hour ?? 7, minute: comps.minute ?? 0,
@@ -103,6 +107,7 @@ struct SetAlarmView: View {
                           surprise: presetExercise == nil && (existing?.surprise ?? false),
                           wakeCheckMinutes: existing?.wakeCheckMinutes ?? 0,
                           pushupCount: amount,
+                          song: existing?.song ?? DanceTrack.mixID,
                           soundID: AlarmSound.resolve(existing?.sound).id,
                           label: (existing?.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
     }
@@ -123,9 +128,10 @@ struct SetAlarmView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
-                    .padding(.bottom, 110)
+                    .padding(.bottom, 124)
                     .readableColumn(Layout.narrowColumn)
                 }
+                .softScrollEdges(tail: 74)
 
                 Button { save() } label: {
                     Text(existing == nil ? L("Set alarm") : L("Save changes"))
@@ -135,12 +141,6 @@ struct SetAlarmView: View {
                 .padding(.bottom, 12)
                 .frame(maxWidth: Layout.narrowColumn)
                 .frame(maxWidth: .infinity)
-                .background(
-                    LinearGradient(colors: [.clear, Color(.systemBackground).opacity(0.85)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                )
             }
             .navigationTitle(existing == nil ? L("Add Alarm") : L("Edit Alarm"))
             .navigationBarTitleDisplayMode(.inline)
@@ -266,7 +266,7 @@ struct SetAlarmView: View {
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 8) {
+            if surprise || exercise.hasAmount { HStack(spacing: 8) {
                 ForEach(Difficulty.allCases) { level in
                     Button {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { difficulty = level }
@@ -275,15 +275,17 @@ struct SetAlarmView: View {
                     }
                     .buttonStyle(.plain)
                 }
-            }
+            } }
             if surprise {
                 Text(L("Each exercise uses its usual amount."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            } else if exercise == .hunt {
+                huntRow
             } else {
                 HStack {
-                    Text(exercise.kind == .hold ? L("Hold for") : L("Reps"))
+                    Text(exercise.amountLabel)
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button {
@@ -316,9 +318,56 @@ struct SetAlarmView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if exercise == .dance { songRow }
             }
         }
         .bubbleCard()
+    }
+
+    /// Dance mode: what to dance to.
+    private var songRow: some View {
+        NavigationLink {
+            SongPickerView(selectedID: $song)
+        } label: {
+            linkRow(icon: "music.note", title: L("Dance music"), value: DanceTrack.title(of: song))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// The hunt: what the machine may land on. One list for all alarms.
+    private var huntRow: some View {
+        VStack(spacing: 10) {
+            NavigationLink { HuntItemsView() } label: {
+                linkRow(icon: "checklist", title: L("Items I own"),
+                        value: "\(HuntStore.available().count)/\(HuntItem.allCases.count)")
+            }
+            .buttonStyle(.plain)
+            Text(L("The machine picks one of them. One photo turns the alarm off."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func linkRow(icon: String, title: String, value: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(season.accent)
+                .frame(width: 24)
+            Text(title).font(.subheadline.weight(.semibold))
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.secondary.opacity(0.10)))
+        .contentShape(Rectangle())
     }
 
     /// Wake-up check: "Still up?" a few minutes after the alarm is beaten;
@@ -452,7 +501,9 @@ struct SetAlarmView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                .padding(.trailing, 24)
             }
+            .softScrollEdges(.horizontal)
         }
         .bubbleCard()
     }
@@ -499,6 +550,7 @@ struct SetAlarmView: View {
         alarm.surprise = surprise
         alarm.wakeCheckMinutes = wakeCheckMinutes
         alarm.pushupCount = pushupCount
+        alarm.song = song
         alarm.sound = soundID
         alarm.label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         // A new alarm is on, and so is one whose time or days were just
@@ -566,6 +618,7 @@ struct ExercisePickerView: View {
                 .padding(.bottom, 24)
                 .readableColumn(Layout.narrowColumn)
             }
+            .softScrollEdges(reaching: .bottom)
         }
         .navigationTitle(L("Exercise"))
         .navigationBarTitleDisplayMode(.inline)

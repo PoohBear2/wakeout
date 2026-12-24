@@ -21,7 +21,7 @@ struct FreeWorkoutView: View {
             if let celebration {
                 CelebrationView(info: celebration) { dismiss() }
             } else {
-                ExerciseChallengeView(
+                ChallengeRouter(setup: ChallengeSetup(
                     exercise: exercise,
                     showsClose: true,
                     onFormReport: { engine.recordFormReport($0) },
@@ -38,7 +38,7 @@ struct FreeWorkoutView: View {
                             dismiss()
                         }
                     }
-                )
+                ))
             }
         }
     }

@@ -303,6 +303,7 @@ struct AlarmsView: View {
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
+                        .softScrollEdges(start: 20, end: Layout.isPad ? 40 : 60, tail: Layout.isPad ? 0 : 32, reaching: .bottom)
                     }
                 }
                 .readableColumn()
@@ -566,10 +567,11 @@ private struct AlarmCard: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if alarm.wakeCheckMinutes > 0 { Text("👀").font(.caption) }
+                // On the left: the + button floats over the right corner.
                 Text("\(AlarmSound.resolve(alarm.sound).category.emoji)")
                     .font(.caption)
+                if alarm.wakeCheckMinutes > 0 { Text("👀").font(.caption) }
+                Spacer(minLength: 40)
             }
         }
         .bubbleCard(cornerRadius: 24, padding: 18)

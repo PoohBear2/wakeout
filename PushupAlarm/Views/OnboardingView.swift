@@ -12,22 +12,34 @@ import UserNotifications
 ///              2/7  the snooze habit
 ///   THE ALARM  3/7  the time
 ///              4/7  the days            (then: alarms + notifications)
-///     · beat   what snoozing costs them a year (their snoozes × 9 min ×
-///              their mornings) — skipped for someone who never snoozes
+///     · beat   for someone who snoozes: what it costs them a year (their
+///              snoozes × 9 min × their mornings)
 ///              5/7  the sound, with a preview 
 ///              6/7  the wake-up workout (the goal's pick is marked and
 ///                                        pre-selected; tap one for its demo)
 ///              7/7  how many
-///     · beat   a normal alarm against this one, at their wake time
+///     · beat   for someone who never snoozes: a normal alarm against this
+///              one, at their wake time
 ///   TOMORROW   what the morning looks like: their time, sound (playable)
 ///              and workout, with "Try it now" on the real camera
 ///              challenge (then: camera)
 ///   YOUR PLAN  the alarm, read back, and the hours it takes back.
 ///
+/// That is exactly 12 screens for everyone, because each person sees one of
+/// the two beats and never both. Twelve is deliberate: it is the length
+/// Adapty's State of Onboarding 2026 reports for Health & Fitness apps, and
+/// is past the 11-screen mark where it reports better trial-to-paid. Adding
+/// a screen means taking one away.
+///
 /// What follows is not part of this view: the root (`ContentView`) shows
 /// the paywall next, quoting the same alarm, and that alarm becomes a real
 /// one when the user gets into the app (`OnboardingPlan`) — so nothing is
 /// asked twice.
+///
+/// Every page either lets them try the thing (hear the sounds, play a
+/// challenge on the real camera) or shows what it changes: the first hour of
+/// their day, a year of mornings, the hours snoozing costs, the reps adding
+/// up (see `OnboardingCharts`).
 ///
 /// Honesty rules for everything persuasive in here: only arithmetic on the
 /// user's own answers and plain statements of what the app does. No
@@ -104,6 +116,8 @@ struct OnboardingView: View {
     @State private var finished = false
     /// The real camera challenge, tried from the preview.
     @State private var tryingIt = false
+    /// "Try it now" on a workout's sheet: starts once the sheet is gone.
+    @State private var tryAfterSheet = false
     /// Where the camera explainer leads: into the try-it, or on to the plan.
     @State private var cameraForTryIt = false
 
@@ -125,7 +139,7 @@ struct OnboardingView: View {
                 // Onboarding wears the season too (snow in December, bats in
                 // October) — first impressions.
                 SeasonalBackdrop(subtle: true)
-                flow
+                flow.fillsPad()
             }
             if let coach {
                 PermissionCoachCard(coach: coach, busy: requesting) { answer(coach) }
@@ -135,22 +149,32 @@ struct OnboardingView: View {
         }
         .animation(.easeInOut(duration: 0.3), value: coach?.id)
         .animation(.easeInOut(duration: 0.45), value: stage == .plan)
-        .sheet(item: $movePreview) { move in
+        .sheet(item: $movePreview, onDismiss: {
+            if tryAfterSheet { tryAfterSheet = false; tryIt() }
+        }) { move in
             MoveSheet(exercise: move) {
+                tryAfterSheet = true
+                movePreview = nil
+            } onNext: {
                 movePreview = nil
                 go(to: .amount)
             }
-            .presentationDetents([.height(520)])
+            .presentationDetents([.height(580)])
+            .presentationBackground { Color(.systemBackground) }
             .presentationCornerRadius(34)
         }
         .fullScreenCover(isPresented: $tryingIt) {
             // The real thing, shortened: a few reps and it lets you go.
-            ExerciseChallengeView(exercise: exercise,
-                                  targetAmount: exercise.kind == .hold ? min(amount, 10) : min(amount, 3),
-                                  difficulty: difficulty,
-                                  showsClose: true,
-                                  onFinished: { tryingIt = false })
+            ChallengeRouter(setup: ChallengeSetup(
+                exercise: exercise,
+                targetAmount: exercise.kind == .hold ? min(amount, 10) : min(amount, 3),
+                difficulty: difficulty,
+                showsClose: true,
+                onFinished: { tryingIt = false }))
         }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: DebugHooks.showOnboarding)) { _ in applyDebugStart() }
+        #endif
         .onAppear {
             applyDebugStart()
             Analytics.log(.onboardingStep, ["step": stage.analyticsName])
@@ -205,12 +229,12 @@ struct OnboardingView: View {
             .indexViewStyle(.page(backgroundDisplayMode: .always))
         case .goal:
             ChoiceStep(title: L("What's your goal?"), options: OnboardingQuiz.Goal.allCases,
-                       emoji: \.emoji, label: \.title, selected: goal, onPick: pick)
+                       emoji: \.emoji, label: \.title, detail: \.promise, selected: goal, onPick: pick)
         case .snooze:
             ChoiceStep(title: L("How often do you snooze?"), options: OnboardingQuiz.Snoozes.allCases,
-                       emoji: \.emoji, label: \.title, selected: snoozes, onPick: pick)
+                       emoji: \.emoji, label: \.title, detail: \.cost, selected: snoozes, onPick: pick)
         case .time:
-            TimeStep(wake: $wake)
+            TimeStep(wake: $wake, snoozes: snoozes ?? .once)
         case .days:
             DaysStep(days: $repeatDays)
         case .lost:
@@ -219,14 +243,7 @@ struct OnboardingView: View {
             ContrastBeat(goal: goal ?? .stopSnoozing, plan: plan, snoozes: snoozes ?? .once,
                          active: stage == .contrast)
         case .preview:
-            TomorrowStep(plan: plan) {
-                if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
-                    cameraForTryIt = true
-                    coach = .camera
-                } else {
-                    tryingIt = true
-                }
-            }
+            TomorrowStep(plan: plan, onTryIt: tryIt)
         case .sound:
             SoundStep(soundID: $soundID)
         case .exercise:
@@ -235,7 +252,7 @@ struct OnboardingView: View {
                 movePreview = picked
             }
         case .amount:
-            AmountStep(exercise: exercise, difficulty: $difficulty, amount: $amount)
+            AmountStep(exercise: exercise, mornings: repeatDays.count * 52, difficulty: $difficulty, amount: $amount)
         case .plan:
             EmptyView()
         }
@@ -252,6 +269,16 @@ struct OnboardingView: View {
 
     private var buttonTitle: String {
         stage == .intro && introPage == 0 ? L("Get started") : L("Next")
+    }
+
+    /// The real camera challenge, right now (asking for the camera first).
+    private func tryIt() {
+        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            cameraForTryIt = true
+            coach = .camera
+        } else {
+            tryingIt = true
+        }
     }
 
     // MARK: - Moving through it
@@ -289,7 +316,7 @@ struct OnboardingView: View {
         case .exercise:
             go(to: .amount)
         case .amount:
-            go(to: .contrast)
+            go(to: showsLostTime ? .preview : .contrast)
         case .contrast:
             go(to: .preview)
         case .preview:
@@ -307,8 +334,9 @@ struct OnboardingView: View {
         }
     }
 
-    /// Someone who snoozes sees what it costs them; someone who doesn't has
-    /// no number to be shown.
+    /// Everyone sees one beat. Someone who snoozes sees what it costs them;
+    /// someone who doesn't has no number to be shown, so they get a normal
+    /// alarm against this one instead.
     private var showsLostTime: Bool { (snoozes ?? .never) != .never }
 
     private func afterDays() {
@@ -328,7 +356,7 @@ struct OnboardingView: View {
         case .contrast: go(to: .amount)
         case .preview:
             RingtonePlayer.shared.stopPreview()
-            go(to: .contrast)
+            go(to: showsLostTime ? .amount : .contrast)
         case .intro, .plan: break
         }
     }
@@ -430,8 +458,10 @@ struct OnboardingView: View {
             return
         }
         let n = UserDefaults.standard.integer(forKey: "debugOnboardingPage")
+        coach = nil; movePreview = nil
         switch n {
-        case 1: introPage = 1
+        case 0: stage = .intro; introPage = 0
+        case 1: stage = .intro; introPage = 1
         case 2: stage = .goal
         case 3: stage = .time
         case 4: stage = .sound
@@ -441,7 +471,7 @@ struct OnboardingView: View {
         case 12: stage = .snooze
         case 13: stage = .days
         case 14: snoozes = .few; stage = .lost
-        case 15: goal = .stopSnoozing; snoozes = .few; stage = .contrast
+        case 15: goal = .stopSnoozing; snoozes = .never; stage = .contrast
         case 16: stage = .preview
         case 8: stage = .days; coach = .ring
         case 9: stage = .preview; coach = .camera
@@ -506,6 +536,7 @@ private struct StepTitle: View {
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .minimumScaleFactor(0.7)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 28)
             .padding(.top, 22)
     }
@@ -514,26 +545,34 @@ private struct StepTitle: View {
 // MARK: - Intro pages
 
 /// Page one: Wakey waving over three laurel badges. Alarmy brags about its
-/// rank; these say what the alarm actually does.
+/// rank; these say what mornings are like with this alarm.
 private struct IntroHelloPage: View {
     let active: Bool
 
     var body: some View {
+        // On a small phone Wakey gives way, not the words.
+        ViewThatFits(in: .vertical) {
+            page(wakey: 172)
+            page(wakey: 136)
+            page(wakey: 104)
+        }
+    }
+
+    private func page(wakey: CGFloat) -> some View {
         VStack(spacing: 6) {
             Spacer(minLength: 0)
-            Mascot(mood: active ? .wave : .idle, size: 172)
+            Mascot(mood: active ? .wave : .idle, size: wakey)
             Text(L("The alarm you can't sleep through"))
                 .font(.largeTitle.weight(.heavy))
                 .tracking(-0.6)
                 .multilineTextAlignment(.center)
-                .lineLimit(3)
-                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 22)
                 .padding(.bottom, 14)
             VStack(spacing: 16) {
-                LaurelBadge(title: L("No snooze"), caption: L("Not even once"))
-                LaurelBadge(title: L("8 workouts"), caption: L("Pick how you wake up"))
-                LaurelBadge(title: L("AI camera"), caption: L("Counts every rep"))
+                LaurelBadge(title: L("Up on time"), caption: L("On the first alarm, every morning"))
+                LaurelBadge(title: L("Stronger"), caption: L("A workout done before breakfast"))
+                LaurelBadge(title: L("More time"), caption: L("No more minutes lost to snooze"))
             }
             Spacer(minLength: 0)
             Spacer(minLength: 0)
@@ -555,12 +594,13 @@ private struct LaurelBadge: View {
                     .tracking(-0.3)
                     .foregroundStyle(.primary)
                 Text(caption)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Color.secondary)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.6)
-            .frame(minWidth: 150)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minWidth: 196)
             Image(systemName: "laurel.trailing")
         }
         .font(.system(size: 46, weight: .regular))
@@ -578,6 +618,8 @@ private struct ChoiceStep<Option: Hashable>: View {
     let options: [Option]
     let emoji: (Option) -> String
     let label: (Option) -> String
+    /// What Wakeout does about it, or what it costs today.
+    let detail: (Option) -> String
     let selected: Option?
     var onPick: (Option) -> Void
 
@@ -591,11 +633,16 @@ private struct ChoiceStep<Option: Hashable>: View {
                     Button { onPick(option) } label: {
                         HStack(spacing: 12) {
                             EmojiIcon(emoji: emoji(option), tint: Theme.pink)
-                            Text(label(option))
-                                .font(.body.weight(.bold))
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(label(option))
+                                    .font(.body.weight(.bold))
+                                Text(detail(option))
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             Image(systemName: on ? "checkmark.circle.fill" : "circle")
                                 .font(.title3)
                                 .foregroundStyle(on ? AnyShapeStyle(Theme.gradient)
@@ -643,6 +690,9 @@ private struct DaysStep: View {
             .frame(maxWidth: 420)
             .bubbleCard(cornerRadius: 30, padding: 18)
             .padding(.horizontal, 24)
+            YearOfMornings(days: days)
+                .padding(.horizontal, 24)
+                .padding(.top, 14)
             Spacer(minLength: 0)
             Spacer(minLength: 0)
         }
@@ -667,13 +717,13 @@ private struct LostTimeBeat: View {
     let mornings: Int
 
     @State private var shown = false
+    @State private var drawn = 0.0
 
     private var hours: Int { OnboardingQuiz.snoozeHoursPerYear(snoozes, mornings: mornings) }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             Spacer(minLength: 0)
-            Mascot(mood: .look, size: 110)
             Text(L("%d hours", shown ? hours : 0))
                 .font(.system(size: 64, weight: .heavy, design: .rounded))
                 .monospacedDigit()
@@ -689,17 +739,22 @@ private struct LostTimeBeat: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            SnoozeGraph(hours: hours, drawn: drawn)
+                .frame(minHeight: 170, maxHeight: 250)
+                .frame(maxWidth: 420)
+                .bubbleCard(cornerRadius: 26, padding: 16)
+                .padding(.top, 14)
             Text(L("Wakeout has no snooze. You get that time back."))
                 .font(.body.weight(.bold))
                 .multilineTextAlignment(.center)
-                .padding(.top, 14)
-            Spacer(minLength: 0)
+                .padding(.top, 12)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, 24)
         .accessibilityElement(children: .combine)
         .onAppear {
             withAnimation(.easeOut(duration: 0.9).delay(0.2)) { shown = true }
+            withAnimation(.easeInOut(duration: 1.5).delay(0.35)) { drawn = 1 }
         }
     }
 }
@@ -747,6 +802,8 @@ private struct ContrastBeat: View {
                     Text(L("A normal alarm"))
                         .font(.footnote.weight(.bold))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .padding(.bottom, 10)
                     ForEach(Array(normalRings.enumerated()), id: \.offset) { index, time in
                         HStack {
@@ -893,10 +950,7 @@ private struct TomorrowStep: View {
                     playing = false
                     onTryIt()
                 } label: {
-                    Label(L("Try it now"), systemImage: "camera.fill")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(Theme.accent)
-                        .padding(.vertical, 6)
+                    TryItLabel()
                 }
                 .buttonStyle(.plain)
             }
@@ -925,6 +979,7 @@ private struct TomorrowStep: View {
 
 private struct TimeStep: View {
     @Binding var wake: Date
+    let snoozes: OnboardingQuiz.Snoozes
 
     var body: some View {
         VStack(spacing: 0) {
@@ -933,9 +988,12 @@ private struct TimeStep: View {
             DatePicker("", selection: $wake, displayedComponents: .hourAndMinute)
                 .datePickerStyle(.wheel)
                 .labelsHidden()
-                .frame(maxWidth: 420, maxHeight: 216)
-                .bubbleCard(cornerRadius: 30, padding: 6)
+                .frame(maxWidth: 444, maxHeight: 190)
+                .bubbleCard(cornerRadius: 30, padding: 4)
                 .padding(.horizontal, 24)
+            FirstHourChart(wake: wake, snoozes: snoozes)
+                .padding(.horizontal, 24)
+                .padding(.top, 14)
             Spacer(minLength: 0)
             Spacer(minLength: 0)
         }
@@ -973,7 +1031,11 @@ private struct SoundStep: View {
     var body: some View {
         VStack(spacing: 0) {
             StepTitle(text: L("Choose your alarm sound"))
-                .padding(.bottom, 16)
+            Text(L("Tap one to hear it"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -990,6 +1052,7 @@ private struct SoundStep: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 6)
             }
+            .softScrollEdges(.horizontal, start: 32)
 
             ScrollView {
                 VStack(spacing: 0) {
@@ -1000,10 +1063,11 @@ private struct SoundStep: View {
                 }
                 .bubbleCard(cornerRadius: 26, padding: 6)
                 .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
+                .padding(.top, 12)
+                .padding(.bottom, 36)
                 .readableColumn(Layout.narrowColumn)
             }
+            .softScrollEdges()
         }
         .onAppear { RingtonePlayer.shared.beginPreviewSession() }
         .onDisappear {
@@ -1062,40 +1126,44 @@ private struct ExerciseStep: View {
     let recommended: Exercise?
     var onPick: (Exercise) -> Void
 
-    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+    /// Three across, so that every one of them is in sight on most phones.
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
 
     var body: some View {
         VStack(spacing: 0) {
             StepTitle(text: L("Choose your workout"))
-                .padding(.bottom, 14)
+                .padding(.bottom, 6)
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 12) {
+                LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(Exercise.allCases) { move in
                         let on = move == exercise
                         Button { onPick(move) } label: {
                             VStack(spacing: 8) {
                                 ExerciseBadge(exercise: move, size: 58)
                                 Text(move.title)
-                                    .font(.subheadline.weight(.bold))
+                                    .font(.footnote.weight(.bold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
+                                    .minimumScaleFactor(0.6)
                             }
                             .frame(maxWidth: .infinity)
-                            .overlay(alignment: .topTrailing) {
+                            .bubbleCard(cornerRadius: 22, padding: 10)
+                            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .strokeBorder(on ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Color.clear),
+                                              lineWidth: 2.5))
+                            // Sits on the card's edge, clear of the picture.
+                            .overlay(alignment: .top) {
                                 if move == recommended {
                                     Text(L("For you"))
                                         .font(.caption2.weight(.heavy))
                                         .lineLimit(1)
-                                        .padding(.horizontal, 7).padding(.vertical, 3)
+                                        .padding(.horizontal, 8).padding(.vertical, 3)
                                         .background(Theme.gradient, in: Capsule())
                                         .foregroundStyle(.white)
+                                        .fixedSize()
+                                        .offset(y: -9)
                                 }
                             }
-                            .bubbleCard(cornerRadius: 22, padding: 12)
-                            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .strokeBorder(on ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Color.clear),
-                                              lineWidth: 2.5))
                             .scaleEffect(on ? 1.02 : 1)
                             .animation(.spring(response: 0.3, dampingFraction: 0.65), value: on)
                         }
@@ -1103,18 +1171,20 @@ private struct ExerciseStep: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 6)
-                .padding(.bottom, 24)
+                .padding(.top, 14)
+                .padding(.bottom, 40)
                 .readableColumn(Layout.narrowColumn)
             }
+            .softScrollEdges()
         }
     }
 }
 
 /// One workout's demo — Alarmy's mission sheet: a name pill, the pitch in
-/// one line, the move itself, Next.
+/// one line, the move itself, a go at it on the real camera, Next.
 private struct MoveSheet: View {
     let exercise: Exercise
+    var onTry: () -> Void
     var onNext: () -> Void
 
     var body: some View {
@@ -1133,11 +1203,13 @@ private struct MoveSheet: View {
                 .minimumScaleFactor(0.7)
             ExerciseBadge(exercise: exercise, size: 190)
                 .padding(.vertical, 6)
-            Text(L("The camera counts every rep. No snooze."))
+            Text(exercise.isGame ? exercise.fairness : L("The camera counts every rep. No snooze."))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Spacer(minLength: 0)
+            Button(action: onTry) { TryItLabel() }
+                .buttonStyle(.plain)
             Button(action: onNext) { Text(L("Next")) }
                 .buttonStyle(PrimaryButtonStyle())
         }
@@ -1147,10 +1219,25 @@ private struct MoveSheet: View {
     }
 }
 
+/// "Try it now": the second button wherever the real challenge can be played.
+private struct TryItLabel: View {
+    var body: some View {
+        Label(L("Try it now"), systemImage: "camera.fill")
+            .font(.headline)
+            .foregroundStyle(Theme.accent)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
 // MARK: - 7/7 Amount
 
 private struct AmountStep: View {
     let exercise: Exercise
+    /// Alarm mornings in a year.
+    let mornings: Int
     @Binding var difficulty: Difficulty
     @Binding var amount: Int
 
@@ -1160,11 +1247,43 @@ private struct AmountStep: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StepTitle(text: exercise.kind == .hold ? L("How long to turn it off?") : L("How many to turn it off?"))
-            Spacer(minLength: 0)
+            StepTitle(text: exercise.amountQuestion)
+            if exercise == .hunt { huntItems } else { amountCard }
+        }
+    }
 
-            VStack(spacing: 18) {
-                ExerciseBadge(exercise: exercise, size: 84)
+    /// The hunt has no amount: this screen asks what there is to find.
+    private var huntItems: some View {
+        ScrollView {
+            Text(L("You can't take the photo from bed. By the time you find it, you're up."))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+                .padding(.top, 8)
+            HuntItemsGrid()
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 40)
+                .readableColumn(Layout.narrowColumn)
+        }
+        .softScrollEdges()
+    }
+
+    private var amountCard: some View {
+        ViewThatFits(in: .vertical) {
+            amountPage(badge: 72, bars: true)
+            amountPage(badge: 60, bars: false)
+            amountPage(badge: 40, bars: false)
+        }
+    }
+
+    private func amountPage(badge: CGFloat, bars: Bool) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 12)
+
+            VStack(spacing: 14) {
+                ExerciseBadge(exercise: exercise, size: badge)
                 HStack(spacing: 22) {
                     stepButton("minus") {
                         amount = max(exercise.amountRange.lowerBound, amount - exercise.amountStep)
@@ -1201,10 +1320,13 @@ private struct AmountStep: View {
                 }
             }
             .frame(maxWidth: 420)
-            .bubbleCard(cornerRadius: 30, padding: 20)
+            .bubbleCard(cornerRadius: 30, padding: 18)
             .padding(.horizontal, 24)
+            YearTotalChart(exercise: exercise, amount: amount, mornings: mornings, bars: bars)
+                .padding(.horizontal, 24)
+                .padding(.top, 14)
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 12)
             Spacer(minLength: 0)
         }
     }
@@ -1275,6 +1397,8 @@ private struct PermissionCoachCard: View {
             .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 32, style: .continuous))
             .shadow(color: .black.opacity(0.3), radius: 30, y: 12)
             .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .fillsPad()
         }
     }
 
@@ -1314,8 +1438,17 @@ private struct OnboardingPlanScene: View {
     private var rows: [(emoji: String, title: String, detail: String)] {
         [("⏰", plan.timeText, plan.daysText),
          (plan.exercise.emoji, plan.challengeText, L("To turn it off")),
-         ("🔔", plan.soundName, L("Full volume")),
-         ("🚫", L("No snooze"), L("Not even once"))]
+         ("🔔", plan.soundName, L("Full volume"))]
+    }
+
+    /// What a year of it adds up to.
+    private var year: [(number: String, label: String)] {
+        func text(_ n: Int) -> String { n.formatted(.number.locale(AppLanguage.current.locale)) }
+        let mornings = plan.repeatDays.count * 52
+        var all: [(String, String)] = [(text(mornings), L("mornings up on time"))]
+        if hoursBack > 0 { all.append((text(hoursBack), L("hours back from snooze"))) }
+        if plan.exercise.kind == .reps, !plan.exercise.isGame { all.append((text(plan.amount * mornings), plan.exercise.noun)) }
+        return all
     }
 
     var body: some View {
@@ -1333,7 +1466,7 @@ private struct OnboardingPlanScene: View {
                             .padding(.bottom, 22)
                     }
                     .frame(maxWidth: 420)
-                    .frame(minHeight: 150, maxHeight: 250)
+                    .frame(minHeight: 112, maxHeight: 250)
                     .layoutPriority(-1)
 
                 Text(L("Your plan") + " · " + goal.title)
@@ -1350,6 +1483,7 @@ private struct OnboardingPlanScene: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
                     .minimumScaleFactor(0.7)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
                     .padding(.horizontal, 28)
 
@@ -1369,6 +1503,9 @@ private struct OnboardingPlanScene: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
                         }
+                        // Whole lines, whatever the page is short of: the
+                        // spotlight gives way, not the text.
+                        .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 9)
                         .accessibilityElement(children: .combine)
                     }
@@ -1382,14 +1519,36 @@ private struct OnboardingPlanScene: View {
                 .padding(.horizontal, 24)
                 .padding(.top, 18)
 
-                if hoursBack > 0 {
-                    Text(L("About %d hours a year back from snooze.", hoursBack))
-                        .font(.subheadline.weight(.heavy))
-                        .foregroundStyle(Theme.gradient)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 12)
-                        .padding(.horizontal, 28)
+                Text(L("One year from now"))
+                    .font(.headline.weight(.heavy))
+                    .padding(.top, 16)
+                HStack(alignment: .top, spacing: 8) {
+                    ForEach(Array(year.enumerated()), id: \.offset) { _, item in
+                        VStack(spacing: 2) {
+                            Text(item.number)
+                                .font(.system(size: 27, weight: .heavy, design: .rounded))
+                                .foregroundStyle(Theme.gradient)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            Text(item.label)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(soft)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2, reservesSpace: true)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10).padding(.horizontal, 6)
+                        .background(Color.white.opacity(night ? 0.08 : 0.78), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(hairline, lineWidth: 1))
+                        .scaleEffect(shown ? 1 : 0.7)
+                        .opacity(shown ? 1 : 0)
+                        .accessibilityElement(children: .combine)
+                    }
                 }
+                .frame(maxWidth: 420)
+                .padding(.horizontal, 24)
+                .padding(.top, 8)
 
                 Spacer(minLength: 12)
 
@@ -1401,6 +1560,7 @@ private struct OnboardingPlanScene: View {
             }
             .foregroundStyle(ink)
             .padding(.top, 8)
+            .fillsPad()
         }
         .onAppear {
             withAnimation(.spring(response: 0.5, dampingFraction: 0.7).delay(0.25)) { shown = true }
@@ -1434,8 +1594,10 @@ private struct Spotlight: View {
                 beam.addLine(to: CGPoint(x: mid - reach, y: floorY))
                 beam.closeSubpath()
                 context.fill(beam, with: .linearGradient(
-                    Gradient(colors: [Color(red: 0.62, green: 0.52, blue: 1).opacity(0.34 * glow),
-                                      Color(red: 0.45, green: 0.36, blue: 0.95).opacity(0.10 * glow)]),
+                    // (Out of nowhere at the top, not from a sliced-off edge.)
+                    Gradient(stops: [.init(color: Color(red: 0.62, green: 0.52, blue: 1).opacity(0), location: 0),
+                                     .init(color: Color(red: 0.62, green: 0.52, blue: 1).opacity(0.32 * glow), location: 0.34),
+                                     .init(color: Color(red: 0.45, green: 0.36, blue: 0.95).opacity(0.10 * glow), location: 1)]),
                     startPoint: CGPoint(x: mid, y: 0), endPoint: CGPoint(x: mid, y: floorY)))
 
                 // The floor it lands on.

@@ -26,6 +26,7 @@ import SwiftUI
 ///                              treated as onboarding)
 ///   -debugPractice <exercise>  start a practice session
 ///   -debugRing <exercise>      ring an alarm with that exercise right now
+///   -debugCelebrate <exercise> show the success screen for that exercise
 ///   -debugAlarmInMinutes <n>   add a REAL one-off alarm n minutes from now
 ///                              (3 reps; -debugAlarmExercise picks the move)
 ///                              so the system alarm → challenge path can be
@@ -52,7 +53,18 @@ import SwiftUI
 ///   -debugLanguage <code>      pick a language exactly as the Settings
 ///                              picker does (en es fr de pt zh ja hi)
 ///   -debugSwitchLanguage <code> switch to it 4 s after launch, live
-///   -simulatePose <mode>       good | sloppy | idle (see ExerciseDetector)
+///   -simulatePose <mode>       good | sloppy | idle (see ExerciseDetector);
+///                              the games also take wave (one arm waves, the
+///                              body stands still), away (nobody in the
+///                              picture), leaving (steps out now and then)
+///                              and drag (your finger moves the
+///                              synthetic person's head)
+///   -debugCameraVideo <path>   play that video as the camera, through the
+///                              real pose model (DebugCameraVideo)
+///   -debugHuntPhoto <path>     the item hunt's shutter takes this file, or
+///                              <item>_1.jpg from this folder; with
+///                              -debugHuntItem <item>, -debugHuntAuto 1 and
+///                              -debugHuntWrongFirst 1 (HuntCamera)
 ///   -simulateFraming <cut>     noFeet | close | noHead: part of the synthetic
 ///                              person is outside the picture (ExerciseDetector)
 ///   -debugOnboardingTry <ex>   onboarding's "try it" challenge for an exercise
@@ -136,12 +148,120 @@ enum DebugHooks {
     private static var realarmsLeft = 0
     private static var realarmWatch: Any?
 
+    private static var remote: Timer?
+    static let showScreen = Notification.Name("debug.showScreen")
+    static let showOnboarding = Notification.Name("debug.showOnboarding")
+
+    /// `-debugRemote 1`: do what a file `Documents/debug.cmd` says, one
+    /// command a line, so that a walk through every screen needs one launch.
+    @MainActor
+    private static func startRemote(router: AppRouter, store: AlarmStore, stats: StatsStore, engine: AlarmEngine) {
+        guard UserDefaults.standard.bool(forKey: "debugRemote"), remote == nil else { return }
+        let file = URL.documentsDirectory.appending(path: "debug.cmd")
+        try? FileManager.default.removeItem(at: file)
+        remote = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if small { squeeze() }
+                guard let text = try? String(contentsOf: file, encoding: .utf8), text.hasSuffix("\n") else { return }
+                try? FileManager.default.removeItem(at: file)
+                for line in text.split(separator: "\n") {
+                    let words = line.split(separator: " ").map(String.init), arg = words.count > 1 ? words[1] : ""
+                    let defaults = UserDefaults.standard
+                    switch words[0] {
+                    case "tab":
+                        NotificationCenter.default.post(name: showScreen, object: nil)
+                        router.practice = nil
+                        router.tab = ["exercises": .exercises, "coach": .coach, "stats": .stats, "settings": .settings][arg] ?? .alarms
+                    case "screen":
+                        if words.count > 2 { defaults.set(words[2], forKey: "debugExercise") }
+                        NotificationCenter.default.post(name: showScreen, object: arg)
+                    case "scroll":  scrollFront(by: Double(arg) ?? 0)
+                    case "season":  defaults.set(arg, forKey: Season.overrideKey)
+                    case "theme":   defaults.set(arg, forKey: AppSettings.appTheme)
+                    case "lang":    if let l = AppLanguage(rawValue: arg) { L10n.shared.language = l }
+                    case "seed":    seed(store: store, stats: stats)
+                    case "pose":    defaults.set(arg, forKey: "simulatePose")
+                    case "practice": router.practice = Exercise(rawValue: arg)
+                    case "card":      // the picture Share sends, as Documents/card.png
+                        try? ShareCardRenderer.uiImage(headline: L("%@ done", Exercise.pushup.amountText(12)), streak: 9, totalPushups: 1234)?
+                            .pngData()?.write(to: URL.documentsDirectory.appendingPathComponent("card.png"))
+                    case "celebrate":
+                        // `celebrate squat 5`: with a wake-up check in 5 minutes.
+                        if let e = Exercise(rawValue: arg) { engine.debugCelebrate(e, wakeCheck: Int(words.count > 2 ? words[2] : "") ?? 0) }
+                    case "ring":
+                        if let e = Exercise(rawValue: arg) {
+                            var alarm = Alarm(hour: 7, minute: 0, difficulty: .beginner, exercise: e)
+                            alarm.amount = Int(words.count > 2 ? words[2] : "") ?? e.defaultAmount(for: .beginner)
+                            engine.debugRing(alarm)
+                        }
+                    case "quiet":
+                        if let ringing = engine.ringingAlarm {
+                            if engine.completion != nil { engine.finishCelebration() } else { engine.graceExit(for: ringing) }
+                        }
+                    case "onboard":
+                        defaults.set(Int(arg) ?? 0, forKey: "debugOnboardingPage")
+                        NotificationCenter.default.post(name: showScreen, object: nil)
+                        defaults.set(false, forKey: AppSettings.onboarded)
+                        NotificationCenter.default.post(name: showOnboarding, object: nil)
+                    case "small":   small = arg == "1"; squeeze()
+                    case "app":     defaults.set(true, forKey: AppSettings.onboarded)
+                    default:        log("🧪 unknown command \(line)")
+                    }
+                }
+            }
+        }
+    }
+
+    /// `small 1`: every screen gets only the room an iPhone SE has
+    /// (375 × 647 below the clock), whatever phone this is.
+    private static var small = false
+    @MainActor
+    private static func squeeze() {
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows where !window.isHidden {
+                let own = window.safeAreaInsets, all = window.bounds
+                let side = max(0, (all.width - 375) / 2), low = max(0, all.height - own.top - own.bottom - 647)
+                let want = small ? UIEdgeInsets(top: 0, left: side, bottom: low, right: side) : .zero
+                var top = window.rootViewController
+                while let v = top {
+                    if v.additionalSafeAreaInsets != want { v.additionalSafeAreaInsets = want }
+                    top = v.presentedViewController
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func scrollFront(by points: CGFloat) {
+        func tallest(in view: UIView) -> UIScrollView? {
+            var best: UIScrollView?
+            if let s = view as? UIScrollView, s.contentSize.height > s.bounds.height + 1 { best = s }
+            for sub in view.subviews where !sub.isHidden && !(sub is UIPickerView) {
+                if let s = tallest(in: sub), s.bounds.height > (best?.bounds.height ?? 0) { best = s }
+            }
+            return best
+        }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            guard let window = scene.windows.last(where: { !$0.isHidden }), var top = window.rootViewController else { continue }
+            while let next = top.presentedViewController { top = next }
+            guard let s = tallest(in: top.view) else { continue }
+            let end = s.contentSize.height + s.adjustedContentInset.bottom - s.bounds.height
+            s.setContentOffset(CGPoint(x: 0, y: min(points, max(0, end))), animated: false)
+        }
+    }
+
     /// A sheet to open at launch, if asked for.
     static var screen: String? { string("debugScreen") }
 
     @MainActor
     static func apply(router: AppRouter, store: AlarmStore, stats: StatsStore, engine: AlarmEngine) {
         startHangWatch()
+        startRemote(router: router, store: store, stats: stats, engine: engine)
+        // `-debugScroll N`: scroll whatever is in front down by N points.
+        let scroll = UserDefaults.standard.double(forKey: "debugScroll")
+        if scroll > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { scrollFront(by: scroll) }
+        }
         // `-debugDoneAfter N`: tap the success screen's Done N seconds after it appears.
         if UserDefaults.standard.bool(forKey: "debugSeed") { seed(store: store, stats: stats) }
         if UserDefaults.standard.bool(forKey: "debugShowcase") { showcase(store: store, stats: stats) }
@@ -212,6 +332,10 @@ enum DebugHooks {
                     log("🧪 re-alarm: \(alarm.id) edited to \(alarm.hour):\(String(format: "%02d", alarm.minute)), switched on")
                 }
             }
+        }
+        if let raw = string("debugCelebrate"), let exercise = Exercise(rawValue: raw) {
+            // Straight to the success screen of an alarm that was just beaten.
+            engine.debugCelebrate(exercise)
         }
         if let raw = string("debugRing"), let exercise = Exercise(rawValue: raw) {
             var alarm = Alarm(hour: 7, minute: 0, difficulty: .standard, exercise: exercise)
@@ -374,14 +498,24 @@ struct DebugScreenHost: ViewModifier {
     @State private var surprise = false
 
     func body(content: Content) -> some View {
-        content.sheet(isPresented: Binding(get: { showing != nil }, set: { if !$0 { showing = nil } })) {
+        content
+        .onReceive(NotificationCenter.default.publisher(for: DebugHooks.showScreen)) { note in
+            let next = note.object as? String
+            guard showing != nil, next != nil else { showing = next; return }
+            showing = nil   // the sheet that is up goes first
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { showing = next }
+        }
+        .sheet(isPresented: Binding(get: { showing != nil }, set: { if !$0 { showing = nil } })) {
             switch showing {
             case "editor":   SetAlarmView(existing: nil).pageSheet()
             case "sounds":   NavigationStack { SoundPickerView(selectedID: $soundID) }.pageSheet()
             case "exercise": ExerciseDetailView(exercise: Exercise(rawValue: UserDefaults.standard.string(forKey: "debugExercise") ?? "") ?? .plank).pageSheet()
             case "quick":    QuickAlarmSheet().presentationDetents([.height(430)])
             case "picker":   NavigationStack { ExercisePickerView(exercise: $exercise, surprise: $surprise) }.pageSheet()
-            default:         EmptyView()
+            case "songs":    NavigationStack { SongPickerView(selectedID: $soundID) }.pageSheet()
+            case "chat":     NavigationStack { CoachChatScreen() }.pageSheet()
+            case let name?:  DebugSettingsPages(name: name).pageSheet()
+            case nil:        EmptyView()
             }
         }
     }

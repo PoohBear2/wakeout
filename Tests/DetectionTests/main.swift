@@ -59,6 +59,7 @@ func tierDepth(_ e: Exercise, _ d: Difficulty) -> Double {
     case .burpee:      return 1.0
     case .situp:       return [0.48, 0.58, 0.76][d.level]
     case .plank:       return 1.0
+    case .flight, .dance, .hunt: return 1.0   // see Tests/PlayTests
     }
 }
 
@@ -189,7 +190,7 @@ for e in repExercises where e != .burpee {
 // MARK: - 4. Doing nothing never counts
 
 section("Idle (holding the start pose for 25 s under rough noise)")
-for e in Exercise.allCases {
+for e in Exercise.bodyMoves {
     var counted = 0
     for trial in 0..<20 {
         let (p, cam) = randomSetup(e)
@@ -595,7 +596,7 @@ do {
 // MARK: - 12. Nobody there
 
 section("Empty room (the model's scattered, low-score guesses) counts nothing")
-for e in Exercise.allCases {
+for e in Exercise.bodyMoves {
     var counted = 0, tracked = 0
     for trial in 0..<10 {
         var g = SplitMix64(seed: UInt64(7000 + trial))
@@ -630,7 +631,7 @@ for e in Exercise.allCases {
 // MARK: - 13. Any distance
 
 section("Any distance (from the usual spot out to 3× as far)")
-for e in Exercise.allCases where e != .pushup {
+for e in Exercise.bodyMoves where e != .pushup {
     for factor in [1.0, 1.7, 2.4, 3.0] {
         var p = PoseSynth.person(for: e)
         p.gz *= factor
@@ -797,7 +798,7 @@ func framedNoise(_ e: Exercise, _ cut: Cut, _ base: SynthNoise) -> SynthNoise {
 }
 
 section("Partial framing: honest reps count with part of the body outside the picture")
-for e in Exercise.allCases {
+for e in Exercise.bodyMoves {
     for cut in Cut.allCases {
         for d in Difficulty.allCases {
             var missed = 0, extra = 0, total = 0, sessions = 0
@@ -849,7 +850,7 @@ for e in Exercise.allCases {
 }
 
 section("Partial framing: standing there, or fidgeting, counts nothing")
-for e in Exercise.allCases {
+for e in Exercise.bodyMoves {
     for cut in Cut.allCases {
         var counted = 0, fidgeted = 0, sessions = 0
         for trial in 0..<4 {
@@ -898,7 +899,7 @@ for e in [Exercise.squat, .lunge, .jumpingJack, .highKnees, .burpee] {
 // Empty room, as the model reports it when its guesses pile up along the
 // edges of the picture (which is where it puts what it cannot find).
 section("Empty room with the guesses pinned to the edges counts nothing")
-for e in Exercise.allCases {
+for e in Exercise.bodyMoves {
     var counted = 0, tracked = 0
     for trial in 0..<10 {
         var g = SplitMix64(seed: UInt64(8000 + trial))

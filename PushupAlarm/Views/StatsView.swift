@@ -43,6 +43,7 @@ struct StatsView: View {
                 .padding(.bottom, 24)
                 .readableColumn()
             }
+            .softTabEdges()
             .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)
             // Rendered AFTER the first frame is up: `ImageRenderer` is
@@ -106,7 +107,7 @@ private struct ExerciseBreakdown: View {
                             HStack {
                                 Text(exercise.title).font(.subheadline.weight(.bold))
                                 Spacer()
-                                Text(exercise.kind == .hold ? Exercise.durationText(amount) : "\(amount)")
+                                Text(exercise.totalText(amount))
                                     .font(.subheadline.weight(.heavy))
                                     .monospacedDigit()
                             }

@@ -1413,6 +1413,15 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     #if DEBUG
     /// Ring `alarm` right now, as if the system had fired it (see `DebugHooks`).
     func debugRing(_ alarm: Alarm) { beginRinging(for: alarm) }
+    /// The success screen, as if that exercise had just turned an alarm off.
+    func debugCelebrate(_ exercise: Exercise, wakeCheck: Int = 0) {
+        let amount = exercise.kind == .hold ? 30 : (exercise == .hunt ? 1 : 10)
+        ringingAlarm = Alarm(hour: 7, minute: 0, exercise: exercise)
+        completion = CelebrationInfo(pushups: amount, streak: stats?.currentStreak ?? 0, totalPushups: stats?.totalPushups ?? 0,
+                                     exercise: exercise, isBedtime: UserDefaults.standard.bool(forKey: "debugBedtime"),
+                                     report: latestReport(for: exercise),
+                                     wakeCheckMinutes: max(wakeCheck, UserDefaults.standard.integer(forKey: "debugRingWakeCheck")))
+    }
 
     /// Put a wake-up check on the table without ringing anything.
     func debugStartWakeCheck(dueIn seconds: TimeInterval) {

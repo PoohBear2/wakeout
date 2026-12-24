@@ -38,7 +38,7 @@
 	<key>NSAlarmKitUsageDescription</key>
 	<string>Wakeout schedules alarms so your wake-up rings on time even when your phone is locked, on silent, or in a Focus.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>The camera counts your exercise reps on-device to turn off the alarm. Nothing is recorded or leaves your phone.</string>
+	<string>The camera counts your reps, follows your moves in the games and checks your item hunt photo to turn off the alarm. This happens on your phone. Nothing is saved or sent.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UIBackgroundModes</key>

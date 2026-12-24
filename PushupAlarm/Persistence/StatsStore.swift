@@ -194,13 +194,15 @@ final class StatsStore: ObservableObject {
         var totals: [Date: Int] = [:]
         var perExercise: [Exercise: Int] = [:]
         for event in completed {
-            // The daily figure is "work done": reps, plus a hold's seconds.
-            totals[event.day, default: 0] += event.repsDone
+            // The daily figure is "work done": reps, plus a hold's or a
+            // dance's seconds. A game's points or a found item count as a
+            // short set, so the day shows as done without inflating it.
+            totals[event.day, default: 0] += event.resolvedExercise.workDone(event.repsDone)
             perExercise[event.resolvedExercise, default: 0] += event.repsDone
         }
         let days = Set(totals.keys)
-        let reps = perExercise.filter { $0.key.kind == .reps }.values.reduce(0, +)
-        let held = perExercise.filter { $0.key.kind == .hold }.values.reduce(0, +)
+        let reps = perExercise.filter { $0.key.kind == .reps && !$0.key.isGame }.values.reduce(0, +)
+        let held = perExercise.filter { $0.key.kind == .hold && !$0.key.isGame }.values.reduce(0, +)
         let d = Derived(
             completedEvents: completed,
             totalPushups: reps,

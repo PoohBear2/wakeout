@@ -59,9 +59,11 @@ struct SupportView: View {
             }
             .padding()
         }
+        .softScrollEdges(reaching: .bottom)
         .background(AppBackdrop())
         .navigationTitle(L("Support & FAQ"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
     }
 }
 

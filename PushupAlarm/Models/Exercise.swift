@@ -64,12 +64,16 @@ enum Difficulty: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// The exercise an alarm's challenge requires — Wakeout's "missions".
+/// What an alarm's challenge requires — Wakeout's "missions": eight body
+/// moves counted by the camera, and three games (`isGame`) that wake you up
+/// by playing: flying Wakey with your head, dancing, and hunting down
+/// something in your home.
 ///
 /// Raw values are persisted on `Alarm`, in stats and in form reports; never
-/// rename one. Adding a case needs: the catalog entries below, a tracker in
-/// `ExerciseTrackers.swift`, a figure in `ExerciseFigure`, a coach in
-/// `FormCoach`, and a row in the detection tests.
+/// rename one. Adding a body move needs: the catalog entries below, a
+/// tracker in `ExerciseSpecs.swift`, a figure in `ExerciseFigure`, a coach
+/// in `FormCoach`, and a row in the detection tests. A game brings its own
+/// screen (`ChallengeRouter`) and is tested in `Tests/PlayTests`.
 enum Exercise: String, Codable, CaseIterable, Identifiable {
     case pushup
     case squat
@@ -79,6 +83,9 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
     case lunge
     case highKnees
     case burpee
+    case flight
+    case dance
+    case hunt
 
     var id: String { rawValue }
 
@@ -94,8 +101,18 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
 
     enum Kind { case reps, hold }
 
-    /// Counted reps, or seconds held (which accumulate across breaks).
-    var kind: Kind { self == .plank ? .hold : .reps }
+    /// Counted (reps, points), or seconds kept up (which accumulate across
+    /// breaks).
+    var kind: Kind { self == .plank || self == .dance ? .hold : .reps }
+
+    /// The games: played, not counted as exercise reps.
+    var isGame: Bool { group == .play }
+
+    /// The moves the pose trackers count, one rep at a time.
+    static let bodyMoves: [Exercise] = allCases.filter { !$0.isGame }
+
+    /// The hunt is one photo of one thing: there is no amount to choose.
+    var hasAmount: Bool { self != .hunt }
 
     /// How the phone is placed. Floor moves prop it on its side, low;
     /// standing moves lean it upright so the whole body fits.
@@ -105,6 +122,7 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .pushup, .plank, .situp: return .landscape
         case .squat, .jumpingJack, .lunge, .highKnees, .burpee: return .portrait
+        case .flight, .dance, .hunt: return .portrait
         }
     }
 
@@ -120,6 +138,9 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         case .lunge:       return L("Lunges")
         case .highKnees:   return L("High knees")
         case .burpee:      return L("Burpees")
+        case .flight:      return L("Wakey Wings")
+        case .dance:       return L("Dance")
+        case .hunt:        return L("Item hunt")
         }
     }
 
@@ -134,6 +155,9 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         case .lunge:       return L("lunges")
         case .highKnees:   return L("high knees")
         case .burpee:      return L("burpees")
+        case .flight:      return L("points")
+        case .dance:       return L("dance")
+        case .hunt:        return L("item")
         }
     }
 
@@ -147,6 +171,9 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         case .lunge:       return "🚶"
         case .highKnees:   return "🏃"
         case .burpee:      return "🚀"
+        case .flight:      return "🪽"
+        case .dance:       return "🪩"
+        case .hunt:        return "🎰"
         }
     }
 
@@ -161,19 +188,23 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         case .lunge:       return L("Step, dip, stand. One leg at a time.")
         case .highKnees:   return L("Run on the spot. Knees to hips.")
         case .burpee:      return L("Floor to sky. The ultimate wake-up.")
+        case .flight:      return L("Fly with your head. Mind the pipes.")
+        case .dance:       return L("Music on. Keep moving to keep it going.")
+        case .hunt:        return L("Spin, find it, snap it.")
         }
     }
 
     /// Which part of the day it wakes up — the catalog's grouping, in the
     /// spirit of "wake your body / wake your brain".
     enum Group: String, CaseIterable, Identifiable {
-        case strength, cardio, core
+        case strength, cardio, core, play
         var id: String { rawValue }
         var title: String {
             switch self {
             case .strength: return L("Wake your muscles")
             case .cardio:   return L("Wake your heart")
             case .core:     return L("Wake your core")
+            case .play:     return L("Wake up playing")
             }
         }
         var emoji: String {
@@ -181,6 +212,7 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
             case .strength: return "💪"
             case .cardio:   return "❤️‍🔥"
             case .core:     return "🎯"
+            case .play:     return "🎮"
             }
         }
     }
@@ -190,6 +222,7 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         case .pushup, .squat, .lunge:            return .strength
         case .jumpingJack, .highKnees, .burpee:  return .cardio
         case .plank, .situp:                     return .core
+        case .flight, .dance, .hunt:             return .play
         }
     }
 
@@ -207,18 +240,78 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         case .lunge:       table = [8, 12, 20]
         case .highKnees:   table = [20, 30, 50]
         case .burpee:      table = [3, 6, 10]
+        case .flight:      table = [5, 10, 15]
+        case .dance:       table = [30, 45, 60]
+        case .hunt:        table = [1, 1, 1]
         }
         return table[difficulty.level]
     }
 
-    var amountRange: ClosedRange<Int> { kind == .hold ? 10...300 : 1...100 }
+    var amountRange: ClosedRange<Int> {
+        switch self {
+        case .flight: return 1...50
+        case .dance:  return 15...300
+        case .hunt:   return 1...1
+        default:      return kind == .hold ? 10...300 : 1...100
+        }
+    }
     var amountStep: Int { kind == .hold ? 5 : 1 }
 
-    /// "10 pushups" / "40 sec plank".
+    /// What an amount is worth on the activity chart, next to reps and
+    /// seconds of the other exercises.
+    func workDone(_ amount: Int) -> Int {
+        switch self {
+        case .flight, .hunt: return amount > 0 ? 10 : 0
+        default:             return amount
+        }
+    }
+
+    /// "10 pushups" / "40 sec plank" / "10 points".
     func amountText(_ amount: Int) -> String {
-        switch kind {
-        case .reps: return "\(amount) \(noun)"
-        case .hold: return L("%@ plank", Exercise.durationText(amount))
+        switch self {
+        case .flight: return amount == 1 ? L("1 point") : L("%d points", amount)
+        case .dance:  return L("%@ dance", Exercise.durationText(amount))
+        case .hunt:   return L("1 photo")
+        case .plank:  return L("%@ plank", Exercise.durationText(amount))
+        default:      return "\(amount) \(noun)"
+        }
+    }
+
+    /// The all-time figure on a stats row: "3 min", "120", "40 points".
+    func totalText(_ total: Int) -> String {
+        switch self {
+        case .flight: return amountText(total)
+        case .hunt:   return L("%d found", total)
+        default:      return kind == .hold ? Exercise.durationText(total) : "\(total)"
+        }
+    }
+
+    /// The question before choosing an amount.
+    var amountQuestion: String {
+        switch self {
+        case .flight: return L("What score to turn it off?")
+        case .hunt:   return L("Which of these do you have?")
+        default:      return kind == .hold ? L("How long to turn it off?") : L("How many to turn it off?")
+        }
+    }
+
+    /// The amount's label in the alarm editor.
+    var amountLabel: String {
+        switch self {
+        case .flight: return L("Score to reach")
+        case .dance:  return L("Dance for")
+        default:      return kind == .hold ? L("Hold for") : L("Reps")
+        }
+    }
+
+    /// How it is judged, in one line, for the exercise page.
+    var fairness: String {
+        switch self {
+        case .flight: return L("Your head is the controller. One crash and it's back to zero.")
+        case .dance:  return L("The clock runs while you move. Your time is kept.")
+        case .hunt:   return L("Checked on your phone. The photo is never saved.")
+        default:      return kind == .hold ? L("Counted in seconds. Breaks don't reset it.")
+                                           : L("The camera counts. Only clean reps count.")
         }
     }
 
@@ -262,6 +355,13 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         case (.burpee, .beginner):      return L("Hands to the floor, then stand.")
         case (.burpee, .standard):      return L("Down to a plank, then stand tall.")
         case (.burpee, .advanced):      return L("Chest low, then stand all the way up.")
+        case (.flight, .beginner):      return L("Wide gaps, a gentle pace.")
+        case (.flight, .standard):      return L("Tighter gaps, a bit faster.")
+        case (.flight, .advanced):      return L("Narrow gaps, fast, big head moves.")
+        case (.dance, .beginner):       return L("An easy sway counts.")
+        case (.dance, .standard):       return L("Move like you mean it.")
+        case (.dance, .advanced):       return L("Full energy, or the clock stops.")
+        case (.hunt, _):                return L("One item, one photo.")
         }
     }
 
@@ -276,6 +376,12 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
             return L("Phone on its side on the floor. Lie side-on to it.")
         case .squat, .jumpingJack, .lunge, .highKnees, .burpee:
             return L("Stand the phone upright. Step back until you fit.")
+        case .flight:
+            return L("Prop the phone up at face height.")
+        case .dance:
+            return L("Stand the phone upright. Head and shoulders in view.")
+        case .hunt:
+            return L("Take the phone with you.")
         }
     }
 
@@ -290,6 +396,9 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
         case .lunge:       return L("Stand tall, feet hip-width apart.")
         case .highKnees:   return L("Stand tall, facing the phone.")
         case .burpee:      return L("Stand tall, facing the phone.")
+        case .flight:      return L("Look at the phone and hold still for a second.")
+        case .dance:       return L("Start moving. The clock follows you.")
+        case .hunt:        return L("Pull the lever to get your item.")
         }
     }
 
@@ -328,6 +437,18 @@ enum Exercise: String, Codable, CaseIterable, Identifiable {
             return [L("From standing, drop your hands to the floor."),
                     L("Jump or step your feet back to a plank."),
                     L("Bring your feet in and stand all the way up.")]
+        case .flight:
+            return [L("Head up, Wakey flies up. Head down, Wakey dives."),
+                    L("Every pair of pipes you pass is one point."),
+                    L("Hit a pipe and you start again from zero.")]
+        case .dance:
+            return [L("Get your head and shoulders in the picture."),
+                    L("Dance however you like. Just don't stand still."),
+                    L("Stop and the clock waits. Your time is kept.")]
+        case .hunt:
+            return [L("Pull the lever. The machine picks one item."),
+                    L("Get up and find it in your home."),
+                    L("Take one photo of it to turn the alarm off.")]
         }
     }
 }

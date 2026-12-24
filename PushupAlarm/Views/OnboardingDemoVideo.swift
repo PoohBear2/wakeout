@@ -30,6 +30,9 @@ struct OnboardingDemoPage: View {
 
             LoopingVideoView(active: active, onTick: handle)
                 .aspectRatio(1024.0 / 498.0, contentMode: .fit)
+                // The recording has half a back arrow at its left edge: a touch
+                // of zoom leaves it out.
+                .scaleEffect(1.05, anchor: .bottomTrailing)
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(Theme.edge, lineWidth: 1))

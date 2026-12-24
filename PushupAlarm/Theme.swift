@@ -402,7 +402,8 @@ struct ChoicePill: View {
         Text(title)
             .font(.subheadline.weight(.bold))
             .lineLimit(1)
-            .minimumScaleFactor(0.7)
+            .minimumScaleFactor(0.55)
+            .padding(.horizontal, 7)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 10)
             .background(Capsule().fill(selected ? AnyShapeStyle(season.gradient)
@@ -431,10 +432,113 @@ extension View {
         frame(maxWidth: maxWidth).frame(maxWidth: .infinity)
     }
 
+    /// Nothing that scrolls is sliced off at an edge: where there is more to
+    /// scroll to, it fades out instead. At rest, nothing is faded.
+    /// - Parameters:
+    ///   - start: how long the fade is at the top (or leading side).
+    ///   - end: how long it is at the bottom (or trailing side).
+    ///   - tail: what a floating button takes up at the bottom: kept clear.
+    ///   - reaching: the sides where the content runs on under the bars.
+    func softScrollEdges(_ axis: Axis = .vertical, start: CGFloat = 36, end: CGFloat = 36, tail: CGFloat = 0,
+                         reaching: Edge.Set = []) -> some View {
+        modifier(SoftScrollEdges(axis: axis, start: start, end: end, tail: tail, reaching: reaching))
+    }
+
+    /// The same for a tab's page: gone below the clock, and by the time it is
+    /// under the tab bar.
+    func softTabEdges() -> some View {
+        softScrollEdges(end: Layout.isPad ? 40 : 60, tail: Layout.isPad ? 0 : 32, reaching: .bottom)
+    }
+
+    /// A page made for a phone, made bigger to fill an iPad instead of
+    /// sitting small in the middle of it: text, pictures and buttons alike.
+    /// Never tighter than a phone; no effect on one. Backgrounds go outside.
+    func fillsPad(most: CGFloat = 1.5) -> some View {
+        modifier(FillsPad(most: most))
+    }
+
     /// A sheet that holds a whole screen (editor, paywall, exercise detail):
     /// page-sized on iPad instead of the small default form. No effect on a
     /// phone.
     func pageSheet() -> some View {
         presentationSizing(.page)
+    }
+}
+
+/// See `fillsPad`.
+private struct FillsPad: ViewModifier {
+    let most: CGFloat
+    /// The room the page keeps, in its own points.
+    private static let room = CGSize(width: 600, height: 820)
+    @Environment(\.displayScale) private var pixels
+
+    func body(content: Content) -> some View {
+        if Layout.isPad {
+            GeometryReader { g in
+                let k = max(1, min(most, g.size.width / Self.room.width, g.size.height / Self.room.height))
+                content
+                    // Drawn at the size it is shown at: enlarged, not blurred.
+                    .environment(\.displayScale, pixels * k)
+                    .frame(width: g.size.width / k, height: g.size.height / k)
+                    .scaleEffect(k, anchor: .topLeading)
+                    .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// See `softScrollEdges`.
+private struct SoftScrollEdges: ViewModifier {
+    let axis: Axis
+    let start: CGFloat
+    let end: CGFloat
+    let tail: CGFloat
+    let reaching: Edge.Set
+    /// Whether there is anything to scroll to on either side.
+    @State private var before = false
+    /// (Until the first measurement arrives, assume there is more below.)
+    @State private var after = true
+
+    private struct More: Equatable { var before: Bool, after: Bool }
+
+    func body(content: Content) -> some View {
+        content
+            .scrollClipDisabled(axis == .horizontal)   // glows stay whole
+            .scrollEdgeEffectHidden(true, for: .all)   // this one does that job, without a line
+            .onScrollGeometryChange(for: More.self) { g in
+                axis == .horizontal
+                    ? More(before: g.contentOffset.x + g.contentInsets.leading > 2,
+                           after: g.contentOffset.x + g.containerSize.width < g.contentSize.width + g.contentInsets.trailing - 2)
+                    : More(before: g.contentOffset.y + g.contentInsets.top > 2,
+                           after: g.contentOffset.y + g.containerSize.height < g.contentSize.height + g.contentInsets.bottom - 2)
+            } action: { _, more in
+                withAnimation(.easeOut(duration: 0.2)) { before = more.before; after = more.after }
+            }
+            .mask {
+                Group {
+                    if axis == .horizontal {
+                        HStack(spacing: 0) {
+                            fade(before, from: .leading, to: .trailing).frame(width: start)
+                            Color.black
+                            fade(after, from: .trailing, to: .leading).frame(width: end)
+                        }
+                        .padding(.vertical, -24)
+                    } else {
+                        VStack(spacing: 0) {
+                            fade(before, from: .top, to: .bottom).frame(height: start)
+                            Color.black
+                            fade(after, from: .bottom, to: .top).frame(height: end)
+                            Color.black.opacity(after ? 0 : 1).frame(height: tail)
+                        }
+                    }
+                }
+                .ignoresSafeArea(.container, edges: reaching)
+            }
+    }
+
+    private func fade(_ on: Bool, from: UnitPoint, to: UnitPoint) -> some View {
+        LinearGradient(colors: [.black.opacity(on ? 0 : 1), .black], startPoint: from, endPoint: to)
     }
 }

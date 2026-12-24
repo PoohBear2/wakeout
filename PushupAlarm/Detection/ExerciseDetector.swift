@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import Combine
+import QuartzCore
 import CoreMedia
 import CoreMotion
 
@@ -46,6 +47,10 @@ final class ExerciseDetector: ObservableObject {
     /// the camera picture. A separate object so its 24 updates a second
     /// redraw only the overlay, not the whole challenge screen.
     let skeleton = SkeletonFeed()
+    /// The flying game as it is right now, 60 times a second, and the
+    /// energy on the dance floor. Separate objects for the same reason.
+    let flight = FlightFeed()
+    let floor = DanceFeed()
 
     private(set) var exercise: Exercise = .pushup
     private var tracker: ExerciseTracking = PushupTracker(difficulty: .standard)
@@ -77,7 +82,14 @@ final class ExerciseDetector: ObservableObject {
         case .pushup:
             return MotionBars(rotation: 0.9, acceleration: 0.35, settle: 0.4, sustained: 0.8,
                               violentRotation: 3.0, violentAcceleration: 1.0)
-        case .jumpingJack, .highKnees, .burpee:
+        case .flight:
+            // Only the head may move here: tilting the phone moves the
+            // head in the picture just as well, and that is not waking up.
+            // The phone is propped and nobody is jumping, so the bar can
+            // be low.
+            return MotionBars(rotation: 0.6, acceleration: 0.35, settle: 0.35, sustained: 1.0,
+                              violentRotation: 3.0, violentAcceleration: 1.0)
+        case .jumpingJack, .highKnees, .burpee, .dance:
             // Landings travel through the floor into a leaning phone.
             // Both ends of a jack ARE a landing, and a phone leaning on
             // the floor feels every one. Only really picking the phone up
@@ -124,13 +136,23 @@ final class ExerciseDetector: ObservableObject {
         self.exercise = exercise
         targetAmount = amount
         tracker = ExerciseTrackerFactory.make(exercise, difficulty: difficulty)
+        (tracker as? FlightTracker)?.layout(aspect: screenAspect)
+        flight.clear()
         isFinished = false
         lastHoldTick = 0
         state = tracker.state
     }
 
+    /// The flying game's playing field is the screen: its width ÷ height.
+    var screenAspect = 0.46 {
+        didSet { (tracker as? FlightTracker)?.layout(aspect: screenAspect) }
+    }
+
     func start() {
         guard session == nil, !isStarting, !isFinished else { return }
+        // (The hunt has its own, back-facing camera: `HuntCamera`.)
+        guard exercise != .hunt else { return }
+        if exercise == .flight { startTicking() }
         #if DEBUG
         if startSimulationIfRequested() { return }
         #endif
@@ -202,6 +224,8 @@ final class ExerciseDetector: ObservableObject {
     func stop() {
         startTask?.cancel()
         startTask = nil
+        ticker?.invalidate()
+        ticker = nil
         motion.stopDeviceMotionUpdates()
         if let session {
             Task.detached { session.stopRunning() }
@@ -214,12 +238,15 @@ final class ExerciseDetector: ObservableObject {
         #if DEBUG
         simulationTimer?.invalidate()
         simulationTimer = nil
+        debugVideo?.stop()
+        debugVideo = nil
         #endif
     }
 
     /// Forget all progress (e.g. when the app is backgrounded mid-alarm).
     func reset() {
         tracker.reset()
+        flight.clear()
         isFinished = false
         lastHoldTick = 0
         pendingCue = nil
@@ -394,7 +421,33 @@ final class ExerciseDetector: ObservableObject {
 
         for event in events { react(to: event) }
         publish(tracker.state, at: frame.time)
+        if let dance = tracker as? DanceTracker {
+            floor.intensity = dance.state.bodyVisible ? dance.intensity : 0
+        }
+        finishIfDone()
+    }
 
+    /// The display moves the flying game on: the camera only says where the
+    /// head is, 24 times a second, and the world has to glide at 60.
+    private var ticker: DisplayTicker?
+
+    private func startTicking() {
+        guard ticker == nil else { return }
+        ticker = DisplayTicker { [weak self] now in self?.tick(now) }
+    }
+
+    private func tick(_ now: TimeInterval) {
+        guard !isFinished, let game = tracker as? FlightTracker else { return }
+        let events = game.advance(to: now)
+        for event in events { react(to: event) }
+        // The score shows the instant it changes; cues follow the camera.
+        if state.count != game.state.count { state.count = game.state.count }
+        flight.update(game, events: events, at: now)
+        finishIfDone()
+    }
+
+    private func finishIfDone() {
+        guard !isFinished else { return }
         let done = exercise.kind == .hold
             ? tracker.state.heldSeconds >= Double(targetAmount)
             : tracker.state.count >= targetAmount
@@ -418,6 +471,8 @@ final class ExerciseDetector: ObservableObject {
             case .pushup, .squat, .lunge, .situp, .burpee: RepSounds.shared.bottom()
             default: break
             }
+        case .crashed:
+            RepSounds.shared.crash()
         case .rep(let n):
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "debugTraceVolume") { DebugHooks.log("✅ rep \(n) (ding)") }
@@ -491,7 +546,9 @@ final class ExerciseDetector: ObservableObject {
         #if targetEnvironment(simulator)
         if mode == nil { mode = "good" }
         #endif
+        if startVideoIfRequested() { return true }
         guard let mode, mode != "off", simulationTimer == nil else { return mode != nil && mode != "off" }
+        if exercise.isGame { return startPlaySimulation(mode) }
 
         let framing = UserDefaults.standard.string(forKey: "simulateFraming") ?? "full"
         let (person, camera) = PoseSynth.framed(exercise, framing)
@@ -554,7 +611,109 @@ final class ExerciseDetector: ObservableObject {
         }
         return true
     }
+
+    /// Where a finger is holding the synthetic head (`-simulatePose drag`),
+    /// in shoulder widths from rest.
+    var draggedHead = 0.0
+
+    /// The camera games, played by a synthetic person through the same
+    /// trackers:
+    ///
+    ///     -simulatePose good     plays well / dances
+    ///     -simulatePose sloppy   a poor pilot / dances and stops, dances…
+    ///     -simulatePose idle     sits perfectly still: must never win
+    ///     -simulatePose wave     still body, one hand waving: must not count
+    ///     -simulatePose away     nobody in the picture
+    ///     -simulatePose leaving  plays well, but steps out for 3 s now and then
+    ///     -simulatePose drag     the head follows a finger on the screen
+    private func startPlaySimulation(_ mode: String) -> Bool {
+        var synth = PlaySynth(seed: 42)
+        var pilot = FlightPilot()
+        if mode == "sloppy" { pilot.reaction = 0.75; pilot.quickness = 0.5; pilot.sloppiness = 0.10 }
+        let began = ProcessInfo.processInfo.systemUptime
+        var frames = 0
+        simulationTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, !self.isFinished else { timer.invalidate(); return }
+                let t = ProcessInfo.processInfo.systemUptime - began
+                var pose = PlaySynth.Pose()
+                if let game = self.tracker as? FlightTracker {
+                    switch mode {
+                    case "idle", "wave", "away": break
+                    case "drag": pose.bounce = self.draggedHead
+                    default: pose.bounce = pilot.move(game, travel: game.travel, at: t)
+                    }
+                } else {
+                    let dance: PlaySynth.Dance
+                    switch mode {
+                    case "idle", "away": dance = .still
+                    case "wave": dance = .wave
+                    case "sloppy": dance = Int(t) % 8 < 4 ? .groove : .still
+                    default: dance = .groove
+                    }
+                    pose = PlaySynth.pose(dance, at: t)
+                }
+                self.ingest(synth.frame(pose, at: t, visible: mode == "leaving" ? t.truncatingRemainder(dividingBy: 9) < 6 : mode != "away"))
+                frames += 1
+                if frames % 12 == 0 || self.isFinished { self.logPlay(mode) }
+            }
+        }
+        return true
+    }
+
+    /// The same one-line status file the exercises write.
+    private func logPlay(_ mode: String) {
+        let s = tracker.state
+        let crashes = (tracker as? FlightTracker)?.game.crashes ?? 0
+        let line = "\(exercise.rawValue) pose=\(mode) target=\(targetAmount) count=\(s.count) held=\(Int(s.heldSeconds)) "
+            + "crashes=\(crashes) tracking=\(s.isTracking) cue=\(s.cue) finished=\(isFinished)\n"
+        try? line.write(toFile: NSTemporaryDirectory() + "simstatus.txt", atomically: true, encoding: .utf8)
+    }
+
+    /// `-debugCameraVideo <path>`: a film instead of a camera. Its frames go
+    /// through the real pose model, and it shows behind the game, so the
+    /// whole path from picture to score runs in the Simulator.
+    @Published private(set) var debugVideo: DebugCameraVideo?
+
+    private func startVideoIfRequested() -> Bool {
+        if debugVideo != nil { return true }
+        guard let path = UserDefaults.standard.string(forKey: "debugCameraVideo"),
+              FileManager.default.fileExists(atPath: path) else { return false }
+        let video = DebugCameraVideo(url: URL(fileURLWithPath: path)) { [weak self] frame in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.ingest(frame)
+                    self.logPlay("video")
+                }
+            }
+        }
+        skeleton.flipped = false
+        debugVideo = video
+        return true
+    }
     #endif
+}
+
+/// Calls back once per displayed frame, at 60 a second.
+@MainActor
+private final class DisplayTicker: NSObject {
+    private var link: CADisplayLink?
+    private let onTick: (TimeInterval) -> Void
+
+    init(_ onTick: @escaping (TimeInterval) -> Void) {
+        self.onTick = onTick
+        super.init()
+        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func step(_ link: CADisplayLink) { onTick(link.targetTimestamp) }
+
+    /// (A display link keeps its target alive until told to stop.)
+    func invalidate() { link?.invalidate(); link = nil }
 }
 
 // MARK: - Skeleton feed

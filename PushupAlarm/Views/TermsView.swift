@@ -11,7 +11,7 @@ struct TermsView: View {
                     .font(.body)
 
                 LegalSection(L("Using the app")) {
-                    Text(L("Wakeout is an alarm clock that requires you to complete an exercise (such as push-ups or squats), counted by your device's camera, to turn the alarm off. It's provided for personal, non-commercial use."))
+                    Text(L("Wakeout is an alarm clock that requires you to complete a challenge (an exercise such as push-ups or squats, a game or a photo hunt), checked by your device's camera, to turn the alarm off. It's provided for personal, non-commercial use."))
                     Bullet(L("Don't rely on it as your only alarm for safety-critical situations."))
                     Bullet(L("Exercise at your own risk and stop if you feel pain or discomfort."))
                 }
@@ -52,9 +52,11 @@ struct TermsView: View {
             }
             .padding()
         }
+        .softScrollEdges(reaching: .bottom)
         .background(AppBackdrop())
         .navigationTitle(L("Terms of Use"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
     }
 }
 

@@ -28,7 +28,10 @@ struct ShareCard: View {
 
                 HStack(spacing: 28) {
                     metric(value: "\(streak)", label: L("day streak"), icon: "flame.fill")
-                    metric(value: "\(totalPushups)", label: L("total reps"), icon: "figure.strengthtraining.traditional")
+                    // Someone who only plays the games has no reps to show.
+                    if totalPushups > 0 {
+                        metric(value: "\(totalPushups)", label: L("total reps"), icon: "figure.strengthtraining.traditional")
+                    }
                 }
 
                 Spacer()

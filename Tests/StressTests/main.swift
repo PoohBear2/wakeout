@@ -62,6 +62,7 @@ func tierDepth(_ e: Exercise, _ d: Difficulty) -> Double {
     case .burpee:      return 1.0
     case .situp:       return [0.48, 0.58, 0.76][d.level]
     case .plank:       return 1.0
+    case .flight, .dance, .hunt: return 1.0   // see Tests/PlayTests
     }
 }
 
@@ -513,7 +514,7 @@ for e in [Exercise.squat, .lunge, .highKnees] {
 // MARK: - 9. iPad: the picture turns mid-session
 
 section("Frame orientation flips mid-set (iPad re-levelling): no phantom reps, earned reps kept")
-for e in Exercise.allCases where e != .pushup {
+for e in Exercise.bodyMoves where e != .pushup {
     let p = PoseSynth.person(for: e)
     let cam = PoseSynth.camera(for: e, person: p)
     if e.kind == .hold {

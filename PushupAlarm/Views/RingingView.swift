@@ -15,15 +15,16 @@ struct RingingView: View {
             if let info = engine.completion {
                 CelebrationView(info: info) { engine.finishCelebration() }
             } else {
-                ExerciseChallengeView(
+                ChallengeRouter(setup: ChallengeSetup(
                     exercise: alarm.exercise,
                     targetAmount: alarm.amount,
                     difficulty: alarm.difficulty,
+                    song: alarm.song,
                     showsClose: false,
                     onFinished: { engine.completeChallenge(for: alarm) },
                     onFormReport: { engine.recordFormReport($0) },
                     onEmergencyExit: { engine.graceExit(for: alarm) }
-                )
+                ))
                 .onAppear {
                     // The engine's ring watchdog keeps the tone (and a
                     // vibration pulse) going for the whole challenge — this

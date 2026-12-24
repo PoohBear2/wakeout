@@ -31,6 +31,10 @@ enum TrackerCue: Equatable {
     case resting
     /// The phone itself is moving; nothing is judged.
     case phoneMoving
+    /// Games: the face and shoulders have to be in the picture.
+    case showFace
+    /// Dancing: in the picture, but standing still, so the clock waits.
+    case keepMoving
 }
 
 /// Which end of the move the user should reach NEXT. Drives the guide
@@ -68,6 +72,8 @@ enum TrackerEvent: Equatable {
     case holdPaused
     /// Tracking was lost for long enough that setup starts over.
     case lost
+    /// The flying game: hit a pipe, back to zero.
+    case crashed
 }
 
 /// A camera-free exercise tracker: feed it pose frames, read its state.

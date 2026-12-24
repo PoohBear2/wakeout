@@ -92,6 +92,10 @@ struct Alarm: Identifiable, Codable, Equatable {
     /// rings (at the alarm's difficulty, with that exercise's usual amount).
     var surprise: Bool = false
 
+    /// Dance mode's music: a `DanceTrack` id, or an imported song's
+    /// `custom:` id. Empty = a different original track each time.
+    var song: String = ""
+
     /// Wake-up check: this many minutes after the challenge is done the app
     /// asks "Still up?". No answer in time and the alarm rings again.
     /// 0 = off.
@@ -129,7 +133,7 @@ struct Alarm: Identifiable, Codable, Equatable {
     // (they default to pushups) — otherwise decoding old data would throw and
     // wipe the user's alarms.
     private enum CodingKeys: String, CodingKey {
-        case id, hour, minute, repeatDays, pushupCount, difficulty, exercise, sound, isEnabled, kind, label, surprise, wakeCheckMinutes, isQuick
+        case id, hour, minute, repeatDays, pushupCount, difficulty, exercise, sound, isEnabled, kind, label, surprise, song, wakeCheckMinutes, isQuick
     }
 
     init(from decoder: Decoder) throws {
@@ -146,6 +150,7 @@ struct Alarm: Identifiable, Codable, Equatable {
         kind = try c.decodeIfPresent(AlarmKind.self, forKey: .kind) ?? .wake
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         surprise = try c.decodeIfPresent(Bool.self, forKey: .surprise) ?? false
+        song = try c.decodeIfPresent(String.self, forKey: .song) ?? ""
         wakeCheckMinutes = try c.decodeIfPresent(Int.self, forKey: .wakeCheckMinutes) ?? 0
         isQuick = try c.decodeIfPresent(Bool.self, forKey: .isQuick) ?? false
     }

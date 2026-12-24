@@ -27,7 +27,6 @@ import SwiftUI
 /// backgrounded.
 struct ExerciseChallengeView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var detector = ExerciseDetector()
 
     var exercise: Exercise = .pushup
@@ -51,14 +50,9 @@ struct ExerciseChallengeView: View {
     /// seconds), after the form report has been delivered.
     var onFreeWorkoutFinished: ((Int) -> Void)?
 
-    /// Effectively unreachable target so the detector never "finishes" a
-    /// practice session on its own.
-    private static let openEndedTarget = 100_000
     @State private var freeWorkoutEnded = false
     @State private var firstRepReported = false
 
-    /// Seconds before the emergency exit appears.
-    private let emergencyAppearsAfter: TimeInterval = 60
     @State private var showEmergency = false
     @State private var confirmingEmergency = false
     /// Brief green flash whenever a position is reached.
@@ -117,7 +111,7 @@ struct ExerciseChallengeView: View {
         }
         .onAppear {
             detector.configure(exercise: exercise,
-                               amount: isFreeWorkout ? Self.openEndedTarget : targetAmount,
+                               amount: isFreeWorkout ? ChallengeSetup.openEndedTarget : targetAmount,
                                difficulty: difficulty)
             detector.start()
         }
@@ -128,7 +122,7 @@ struct ExerciseChallengeView: View {
         // cancels it if the view goes away before the delay elapses.
         .task {
             guard onEmergencyExit != nil, !showEmergency else { return }
-            try? await Task.sleep(for: .seconds(emergencyAppearsAfter))
+            try? await Task.sleep(for: .seconds(ChallengeSetup.skipAppearsAfter))
             guard !Task.isCancelled, !detector.isFinished else { return }
             withAnimation { showEmergency = true }
         }
@@ -153,10 +147,10 @@ struct ExerciseChallengeView: View {
                 onFreeWorkoutFirstRep?()
             }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+        .onAppActivity { active in
+            if active {
                 detector.start()
-            } else if phase == .background {
+            } else {
                 detector.stop()
                 // Alarm: backgrounding forfeits progress (no cheating).
                 // Practice: keep it — nothing to cheat.
@@ -209,15 +203,7 @@ struct ExerciseChallengeView: View {
                 // Practice: no close — Finish is the only way out, and it's
                 // always there (nothing done just closes).
                 if showsClose, !isFreeWorkout {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.headline)
-                            .padding(12)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .foregroundStyle(.white)
+                    CloseChallengeButton { dismiss() }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
 
@@ -230,8 +216,10 @@ struct ExerciseChallengeView: View {
                     statusPill
                     HStack {
                         Spacer()
-                        emergencyButton
-                        finishButton
+                        if showEmergency, onEmergencyExit != nil {
+                            SkipAlarmButton { confirmingEmergency = true }
+                        }
+                        if isFreeWorkout { FinishPracticeButton { finishFreeWorkout() } }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -244,11 +232,19 @@ struct ExerciseChallengeView: View {
             // Settings, and (on a real alarm) a way to silence the alarm
             // without the camera so the user is never trapped.
             if detector.cameraDenied {
-                cameraDeniedOverlay
+                CameraDeniedCard(
+                    title: L("Camera needed to count your reps"),
+                    message: L("The camera counts your reps to turn off the alarm. Everything stays on your phone. Nothing is recorded."),
+                    onTurnOff: showsClose ? nil : onEmergencyExit,
+                    onClose: showsClose ? { dismiss() } : nil)
             }
 
             if confirmingEmergency {
-                emergencyConfirmOverlay
+                SkipAlarmConfirm(onKeepGoing: { confirmingEmergency = false }) {
+                    confirmingEmergency = false
+                    deliverFormReport()
+                    onEmergencyExit?()
+                }
             }
         }
         .animation(.easeInOut(duration: 0.15), value: confirmingEmergency)
@@ -400,10 +396,8 @@ struct ExerciseChallengeView: View {
 
     // MARK: - Status pill
 
-    private enum PillTone { case good, nudge, wait, fix }
-
     /// One short line: what the camera sees, or what to fix.
-    private var status: (text: String, icon: String, tone: PillTone) {
+    private var status: (text: String, icon: String, tone: ChallengePill.Tone) {
         guard detector.phoneSteady else {
             return (L("Keep the phone still"), "iphone.radiowaves.left.and.right", .fix)
         }
@@ -425,6 +419,8 @@ struct ExerciseChallengeView: View {
                 return out ? (L("Hands to the floor"), "arrow.down", .good) : (L("Stand up"), "arrow.up", .good)
             case .situp:
                 return out ? (L("Sit up"), "arrow.up", .good) : (L("Lie back"), "arrow.down", .good)
+            case .flight, .dance, .hunt:   // their own screens (`ChallengeRouter`)
+                return (exercise.title, "checkmark.circle.fill", .good)
             }
         case .holdStart:
             return (L("Hold it there…"), "checkmark.circle.fill", .good)
@@ -454,203 +450,17 @@ struct ExerciseChallengeView: View {
             return (L("Paused. Jump back in anytime"), "pause.fill", .wait)
         case .phoneMoving:
             return (L("Keep the phone still"), "iphone.radiowaves.left.and.right", .fix)
+        case .showFace, .keepMoving:       // the camera games' cues
+            return (exercise.startLine, "figure.stand", .wait)
         }
     }
 
     private var statusPill: some View {
         let s = status
-        let fill: Color
-        switch s.tone {
-        case .good:  fill = Color.green.opacity(0.85)
-        case .nudge: fill = Color.orange.opacity(0.92)
-        case .wait:  fill = Color.black.opacity(0.55)
-        case .fix:   fill = Color.red.opacity(0.9)
-        }
-        return HStack(spacing: 8) {
-            Image(systemName: s.icon)
-            Text(s.text)
-                .lineLimit(2)
-                .minimumScaleFactor(0.8)
-                .multilineTextAlignment(.leading)
-        }
-        .font(.headline)
-        .foregroundStyle(.white)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 10)
-        .background(Capsule().fill(fill))
-        .shadow(radius: 6)
-        .animation(.easeInOut(duration: 0.15), value: s.text)
-    }
-
-    // MARK: - Camera denied
-
-    /// Shown instead of the challenge when camera access is denied or
-    /// restricted. Nothing here happens automatically: opening Settings and
-    /// silencing the alarm are both explicit user choices.
-    private var cameraDeniedOverlay: some View {
-        // Light-purple card with a dark-purple border: pops unmistakably
-        // against the dark camera/black backdrop, so dark ink for the text.
-        let cardFill = Color(red: 0.93, green: 0.90, blue: 1.00)
-        let cardBorder = Color(red: 0.30, green: 0.24, blue: 0.66)
-        let ink = Color(red: 0.20, green: 0.15, blue: 0.45)
-        return VStack(spacing: 14) {
-            Image(systemName: "camera.fill")
-                .font(.system(size: 40))
-                .foregroundStyle(cardBorder)
-
-            Text(L("Camera needed to count your reps"))
-                .font(.title3.weight(.bold))
-                .foregroundStyle(ink)
-                .multilineTextAlignment(.center)
-
-            Text(L("The camera counts your reps to turn off the alarm. Everything stays on your phone. Nothing is recorded."))
-                .font(.subheadline)
-                .foregroundStyle(ink.opacity(0.75))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 8)
-
-            Button {
-                PermissionsChecker.openSettings()
-            } label: {
-                Text(L("Open Settings"))
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(Theme.gradient,
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-            if !showsClose, let onEmergencyExit {
-                Button {
-                    onEmergencyExit()
-                } label: {
-                    Text(L("Turn off alarm"))
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(ink.opacity(0.85))
-                        .padding(.vertical, 10)
-                }
-                .buttonStyle(.plain)
-            } else if showsClose {
-                Button { dismiss() } label: {
-                    Text(L("Close"))
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(ink.opacity(0.85))
-                        .padding(.vertical, 10)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: 480)   // a readable column, not a full-width sheet
-        .background(cardFill,
-                    in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(cardBorder, lineWidth: 2)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
-        .padding(.horizontal, 24)
-    }
-
-    // MARK: - Emergency exit
-
-    @ViewBuilder
-    private var emergencyButton: some View {
-        if showEmergency, onEmergencyExit != nil {
-            Button { confirmingEmergency = true } label: {
-                Text(L("Skip alarm"))
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .foregroundStyle(.white)
-            }
-            .transition(.opacity)
-        }
-    }
-
-    /// Replacement for the system confirmation dialog (which always renders
-    /// in the portrait interface): drawn inside the HUD, so it reads the
-    /// same way as everything else on the screen.
-    private var emergencyConfirmOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.55)
-                .ignoresSafeArea()
-                .onTapGesture { confirmingEmergency = false }
-
-            VStack(spacing: 12) {
-                Text(L("Skip this alarm?"))
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(.white)
-
-                Text(L("You can turn the alarm off without finishing, but it will break your streak and count as missed."))
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .multilineTextAlignment(.center)
-
-                HStack(spacing: 12) {
-                    Button { confirmingEmergency = false } label: {
-                        Text(L("Keep going"))
-                            .font(.headline)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(.white.opacity(0.15), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        confirmingEmergency = false
-                        deliverFormReport()
-                        onEmergencyExit?()
-                    } label: {
-                        Text(L("Skip"))
-                            .font(.headline)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Color.red.opacity(0.9), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 4)
-            }
-            .padding(24)
-            .frame(maxWidth: 460)
-            .background(.black.opacity(0.9),
-                        in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .padding(.horizontal, 20)
-        }
-        .transition(.opacity)
+        return ChallengePill(text: s.text, icon: s.icon, tone: s.tone)
     }
 
     // MARK: - Practice
-
-    /// Practice: always available — ends the session (with nothing done it
-    /// simply closes, costing nothing).
-    @ViewBuilder
-    private var finishButton: some View {
-        if isFreeWorkout {
-            Button { finishFreeWorkout() } label: {
-                Label(L("Finish"), systemImage: "checkmark")
-                    .font(.headline)
-                    .lineLimit(1)
-                    .padding(.horizontal, 20).padding(.vertical, 12)
-                    .background(Theme.gradient, in: Capsule())
-                    .foregroundStyle(.white)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .transition(.opacity)
-        }
-    }
 
     /// End a practice session: hand the coach the form report, then report
     /// the amount done. With nothing done, just close.

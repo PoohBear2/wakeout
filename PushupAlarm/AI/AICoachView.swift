@@ -173,6 +173,7 @@ struct CoachView: View {
                 .padding(.bottom, 24)
                 .readableColumn()
             }
+            .softTabEdges()
             .background(SeasonalBackdrop())
             .toolbar(.hidden, for: .navigationBar)
         }
@@ -342,6 +343,7 @@ private struct CoachChatView: View {
                         .readableColumn()
                     }
                     .scrollDismissesKeyboard(.interactively)
+                    .softScrollEdges(end: 20)
                     .onChange(of: model.messages.count) { _, _ in
                         withAnimation { proxy.scrollTo(model.messages.last?.id, anchor: .bottom) }
                     }

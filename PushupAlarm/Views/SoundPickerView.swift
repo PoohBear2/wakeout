@@ -57,6 +57,7 @@ struct SoundPickerView: View {
                     .padding(.bottom, 150)
                     .readableColumn(Layout.narrowColumn)
                 }
+                .softScrollEdges(end: 40, tail: 70)
             }
 
             bottomBar
@@ -128,6 +129,7 @@ struct SoundPickerView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 6)
             }
+            .softScrollEdges(.horizontal, start: 36)
             .onChange(of: category) { _, shelf in
                 withAnimation { proxy.scrollTo(shelf, anchor: .center) }
             }

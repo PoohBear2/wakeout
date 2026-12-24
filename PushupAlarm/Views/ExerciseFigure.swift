@@ -23,7 +23,9 @@ struct ExerciseFigure: View {
 
     var body: some View {
         Group {
-            if let progress {
+            if exercise.isGame {
+                GameFigure(exercise: exercise, animated: progress == nil)
+            } else if let progress {
                 figure(progress, mirrored: false)
                     .animation(.spring(response: 0.35, dampingFraction: 0.75), value: progress)
             } else if reduceMotion {
@@ -163,6 +165,8 @@ struct ExerciseFigureShape: Shape {
                           hand: (0.86, 0.89), hip: (0.42, 0.86), kneeA: (0.26, 0.87), footA: (0.10, 0.88)),
                     .side(head: (0.83, 0.57), shoulder: (0.72, 0.66), elbow: (0.72, 0.89),
                           hand: (0.86, 0.89), hip: (0.42, 0.74), kneeA: (0.26, 0.81), footA: (0.10, 0.88)))
+        case .flight, .dance, .hunt:
+            return (stand, stand)   // drawn by `GameFigure`, not as a stick figure
         }
     }
 
@@ -209,14 +213,14 @@ struct ExerciseBadge: View {
     var animated = true
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
         ExerciseFigure(exercise: exercise, progress: animated ? nil : 0.55,
                        color: .white, lineWidth: max(2, size * 0.045))
-            .padding(size * 0.14)
+            // A game's little scene runs to the edges.
+            .padding(exercise.isGame ? 0 : size * 0.14)
             .frame(width: size, height: size)
-            .background(
-                RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
-                    .fill(exercise.gradient)
-            )
+            .background(exercise.gradient)
+            .clipShape(shape)
             .shadow(color: exercise.tint.opacity(0.35), radius: size * 0.14, y: size * 0.06)
     }
 }
@@ -233,6 +237,9 @@ extension Exercise {
         case .lunge:       return Color(red: 0.30, green: 0.62, blue: 0.98)
         case .highKnees:   return Color(red: 0.94, green: 0.42, blue: 0.80)
         case .burpee:      return Color(red: 0.40, green: 0.78, blue: 0.32)
+        case .flight:      return Color(red: 0.32, green: 0.66, blue: 0.95)
+        case .dance:       return Color(red: 0.36, green: 0.22, blue: 0.66)
+        case .hunt:        return Color(red: 0.90, green: 0.27, blue: 0.42)
         }
     }
 

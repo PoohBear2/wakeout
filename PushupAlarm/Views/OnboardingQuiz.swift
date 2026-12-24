@@ -25,6 +25,15 @@ enum OnboardingQuiz {
             case .energy:       return "⚡️"
             }
         }
+        /// What this alarm does about it.
+        var promise: String {
+            switch self {
+            case .stopSnoozing: return L("There is no snooze button to press.")
+            case .getFit:       return L("15 push-ups a morning is 5,460 a year.")   // 15 × 7 × 52
+            case .consistency:  return L("One alarm, and you're up. Every single day.")
+            case .energy:       return L("On your feet and moving in the first minute.")
+            }
+        }
         /// The paywall headline tailored to the goal.
         var paywallHeadline: String {
             switch self {
@@ -71,6 +80,10 @@ enum OnboardingQuiz {
             case .few:  return L("2–4 times")
             case .many: return L("5+ (every morning is a battle)")
             }
+        }
+        /// What that adds up to each morning.
+        var cost: String {
+            self == .never ? L("Let's keep it that way.") : L("%d min lost every morning", rawValue * OnboardingQuiz.snoozeMinutes)
         }
         var emoji: String {
             switch self {

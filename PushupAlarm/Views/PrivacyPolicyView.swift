@@ -10,10 +10,10 @@ struct PrivacyPolicyView: View {
                     .font(.body)
 
                 LegalSection(L("The camera")) {
-                    Text(L("Wakeout uses your device's front camera to count your exercise reps so you can turn off the alarm. This happens entirely on your device using an on-device machine-learning model (Core ML)."))
-                    Bullet(L("No photos or video are ever recorded, saved, or stored."))
+                    Text(L("Wakeout uses your device's camera to count your exercise reps, follow your moves in the games and check the photo in the item hunt, so you can turn off the alarm. This happens entirely on your device using on-device machine learning (Core ML and Vision)."))
+                    Bullet(L("No photos or video are ever saved or stored. The item hunt's photo is checked in memory, then thrown away."))
                     Bullet(L("No camera data is ever transmitted off your device or sent to anyone."))
-                    Bullet(L("The camera is only active while you're on the exercise challenge screen."))
+                    Bullet(L("The camera is only active while you're on a challenge screen."))
                 }
 
                 LegalSection(L("Information we do not collect")) {
@@ -55,9 +55,11 @@ struct PrivacyPolicyView: View {
             }
             .padding()
         }
+        .softScrollEdges(reaching: .bottom)
         .background(AppBackdrop())
         .navigationTitle(L("Privacy Policy"))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
     }
 }
 
