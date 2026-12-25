@@ -77,6 +77,9 @@ struct CelebrationSky: View {
 struct Wordmark: View {
     let size: CGFloat
     let season: Season
+    /// The white rim, the shadow and the look's little things (stars,
+    /// snowflakes…) on it, for lying on a picture. Off: just the letters.
+    var sticker = true
 
     private var lettering: Text {
         Text(verbatim: "Wakeout").font(.system(size: size, weight: .heavy)).tracking(-2 + size * 0.03)
@@ -91,14 +94,14 @@ struct Wordmark: View {
             .padding(room)
             .overlay {
                 Canvas { context, area in
-                    Self.draw(in: context, area: area, size: size, season: season, text: context.resolve(lettering.foregroundColor(.black)))
+                    Self.draw(in: context, area: area, size: size, season: season, sticker: sticker, text: context.resolve(lettering.foregroundColor(.black)))
                 }
             }
             .padding(-room)
             .accessibilityHidden(true)
     }
 
-    static func draw(in c: GraphicsContext, area: CGSize, size: CGFloat, season: Season, text: GraphicsContext.ResolvedText) {
+    static func draw(in c: GraphicsContext, area: CGSize, size: CGFloat, season: Season, sticker: Bool = true, text: GraphicsContext.ResolvedText) {
         let mid = CGPoint(x: area.width / 2, y: area.height / 2)
         // Capital height only: where the paint has to be.
         let wide = text.measure(in: CGSize(width: 10_000, height: 10_000)).width
@@ -118,19 +121,21 @@ struct Wordmark: View {
             }
         }
 
-        var soft = c
-        soft.addFilter(.shadow(color: .black.opacity(0.28), radius: size * 0.09, y: size * 0.07))
-        letters(.white, grow: size * 0.085, in: soft)
+        if sticker {
+            var soft = c
+            soft.addFilter(.shadow(color: .black.opacity(0.28), radius: size * 0.09, y: size * 0.07))
+            letters(.white, grow: size * 0.085, in: soft)
+        }
         letters(MascotArt.ink, grow: size * 0.042, dy: size * 0.018, in: c)
         c.drawLayer { layer in
             layer.draw(text, at: mid)
             layer.blendMode = .sourceAtop
-            paint(layer, season, box, size)
+            paint(layer, season, box, size, onWhite: !sticker)
         }
         // What lies along the top edge of every stroke: snow, slime or shine.
         let crust: (Color, CGFloat)
         switch season {
-        case .christmas, .winter: crust = (.white, 0.085)
+        case .christmas, .winter: crust = (.white, sticker ? 0.085 : 0.05)
         case .halloween:          crust = (Color(hex: 0xB6F24D), 0.085)
         default:                  crust = (.white.opacity(0.55), 0.04)
         }
@@ -141,6 +146,7 @@ struct Wordmark: View {
             layer.blendMode = .sourceIn
             layer.fill(Path(CGRect(origin: .zero, size: area)), with: .color(crust.0))
         }
+        guard sticker else { return }
         // Two of the look's little things, perched on the first and last letters.
         for (x, y, k, turn, n) in [(0.52, -0.44, 1.25, 0.32, 1), (-0.53, 0.36, 1.0, -0.4, 2)] as [(CGFloat, CGFloat, CGFloat, Double, Int)] {
             var at = c
@@ -151,7 +157,9 @@ struct Wordmark: View {
         }
     }
 
-    private static func paint(_ c: GraphicsContext, _ season: Season, _ b: CGRect, _ size: CGFloat) {
+    /// `onWhite`: small, on the banner's white plate, where white paint would
+    /// eat the letters.
+    private static func paint(_ c: GraphicsContext, _ season: Season, _ b: CGRect, _ size: CGFloat, onWhite: Bool) {
         func fade(_ colors: UInt32...) {
             c.fill(Path(b.insetBy(dx: -40, dy: 0)), with: .linearGradient(Gradient(colors: colors.map { Color(hex: $0) }), startPoint: CGPoint(x: 0, y: b.minY), endPoint: CGPoint(x: 0, y: b.maxY)))
             // The rest of the letter box, should a glyph reach past the cap height.
@@ -177,7 +185,7 @@ struct Wordmark: View {
             for x in stride(from: b.minX - b.height, through: b.maxX + b.height, by: size * 0.34) {
                 stripes.move(to: CGPoint(x: x, y: b.maxY + 20)); stripes.addLine(to: CGPoint(x: x + b.height * 0.8 + 16, y: b.minY - 20))
             }
-            c.stroke(stripes, with: .color(Color(hex: 0xFFF6F2)), lineWidth: size * 0.12)
+            c.stroke(stripes, with: .color(Color(hex: onWhite ? 0xFF7F8C : 0xFFF6F2)), lineWidth: size * (onWhite ? 0.08 : 0.12))
         case .valentines:
             fade(0xFF9CC4, 0xF0477F, 0xD6215A)
             scatter(every: size * 0.34) { g, _ in g.fill(MascotOutfit.heart(8), with: .color(.white.opacity(0.75))) }

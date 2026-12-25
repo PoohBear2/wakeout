@@ -202,7 +202,12 @@ final class AlarmKitScheduler {
     /// Idempotent: calling it with an unchanged alarm list performs no daemon
     /// writes at all. Serialized: syncs run one at a time, and a sync that has
     /// been superseded by a newer one aborts without touching the daemon.
-    func sync(alarms: [Alarm]) {
+    ///
+    /// `outstanding`: alarms whose latest ring is not over (challenge owed,
+    /// or a wake-up check pending). A ONE-OFF among them has no next ring of
+    /// its own, only its "ring again" chain — its time of day comes round
+    /// again tomorrow, and it used to be registered for that.
+    func sync(alarms: [Alarm], outstanding: Set<UUID> = []) {
         guard isAuthorized else {
             // Loud on purpose: without authorization the app has NO alarm
             // system and nothing will ring.
@@ -216,11 +221,11 @@ final class AlarmKitScheduler {
         syncTask = Task { @MainActor in
             await previous?.value
             guard gen == self.generation else { return }   // superseded — skip
-            await self.performSync(enabled, generation: gen)
+            await self.performSync(enabled, outstanding: outstanding, generation: gen)
         }
     }
 
-    private func performSync(_ enabled: [Alarm], generation gen: Int) async {
+    private func performSync(_ enabled: [Alarm], outstanding: Set<UUID>, generation gen: Int) async {
         // Pick up state written by an intent's background launch while this
         // process was suspended (see `appAlarmID`); without this, the sync
         // below could treat a fresh re-arm as an orphan or overwrite it.
@@ -228,7 +233,8 @@ final class AlarmKitScheduler {
 
         // Desired daemon state: one (schedule, fingerprint) per enabled alarm.
         var desired: [UUID: (schedule: AlarmKit.Alarm.Schedule, fingerprint: String, alarm: Alarm)] = [:]
-        for alarm in enabled {
+        let waiting = Set(enabled.filter { $0.repeatDays.isEmpty && outstanding.contains($0.id) }.map(\.id))
+        for alarm in enabled where !waiting.contains(alarm.id) {
             if let plan = desiredRegistration(for: alarm) {
                 desired[alarm.id] = (plan.schedule, plan.fingerprint, alarm)
             }
@@ -296,8 +302,11 @@ final class AlarmKitScheduler {
         // point is that it fires with no app involvement — so it is spared
         // here; the engine cancels re-arms explicitly once a challenge is
         // engaged or resolved.
-        let wantedKitIDs = Set(desired.keys.compactMap { registrations[$0]?.kitID })
-        let wantedRearmIDs = Set(desired.keys.flatMap { rearms[$0] ?? [] })
+        // (A one-off being answered keeps its own registration only until
+        // its chain is standing by, so there is always something to ring.)
+        let unguarded = waiting.filter { (rearms[$0] ?? []).isEmpty }
+        let wantedKitIDs = Set((Array(desired.keys) + unguarded).compactMap { registrations[$0]?.kitID })
+        let wantedRearmIDs = Set((Array(desired.keys) + waiting).flatMap { rearms[$0] ?? [] })
         let unwanted = daemonAlarms.filter {
             !wantedKitIDs.contains($0.id) && !wantedRearmIDs.contains($0.id)
                 && $0.state != .alerting   // a live ring is the engine's job
@@ -307,11 +316,12 @@ final class AlarmKitScheduler {
         guard gen == self.generation else { return }
 
         // Drop mapping entries for alarms that are gone or disabled.
-        for appID in registrations.keys where desired[appID] == nil {
+        for appID in registrations.keys where desired[appID] == nil && !waiting.contains(appID) {
             registrations.removeValue(forKey: appID)
         }
-        for appID in rearms.keys where desired[appID] == nil {
+        for appID in rearms.keys where desired[appID] == nil && !waiting.contains(appID) {
             rearms.removeValue(forKey: appID)
+            cancelVolley(appID: appID)   // …and the banners that go with the chain
         }
         saveState()
     }
@@ -319,10 +329,11 @@ final class AlarmKitScheduler {
     /// READ-ONLY health check: does the daemon hold the expected registration
     /// for every enabled alarm? Used on app activation; a `false` answer makes
     /// the engine run a real sync (which is itself minimal-touch).
-    func verify(alarms: [Alarm]) async -> Bool {
+    func verify(alarms: [Alarm], outstanding: Set<UUID> = []) async -> Bool {
         guard isAuthorized else { return false }
         guard let daemonIDs = (await Self.daemonAlarms()).map({ Set($0.map(\.id)) }) else { return false }
         return alarms.filter(\.isEnabled).allSatisfy { alarm in
+            if alarm.repeatDays.isEmpty, outstanding.contains(alarm.id) { return true }   // see `sync`
             guard let plan = desiredRegistration(for: alarm) else { return true }
             guard let reg = registrations[alarm.id], daemonIDs.contains(reg.kitID) else { return false }
             return reg.fingerprint == plan.fingerprint
@@ -410,9 +421,11 @@ final class AlarmKitScheduler {
     /// re-registered once (bundled sounds are untouched). ls2: the copy is
     /// now loudness-normalised (and a copy that would be silent is refused
     /// in favour of the Classic tone), so alarms registered against the old
-    /// quiet copy pick up the new one.
+    /// quiet copy pick up the new one. short: a bundled song over the 30 s
+    /// iOS allows, registered with its short copy.
     private static func soundTag(_ sound: String) -> String {
-        sound.hasPrefix(AlarmSound.customPrefix) ? sound + ":ls2" : sound
+        if sound.hasPrefix(AlarmSound.customPrefix) { return sound + ":ls2" }
+        return NotificationSoundExporter.needsCopy(AlarmSound.resolve(sound)) ? sound + ":short" : sound
     }
 
     private func desiredRegistration(for alarm: Alarm) -> (schedule: AlarmKit.Alarm.Schedule, fingerprint: String)? {
@@ -556,28 +569,20 @@ final class AlarmKitScheduler {
         // NOTE on ordering: this SDK's AlarmConfiguration initializer wants
         // `stopIntent` and `secondaryIntent` BEFORE `sound`.
         // NOTE on sound: AlarmKit custom sounds must be an mp3/caf in the app
-        // bundle (it does not accept .aiff; .wav is unreliable). Every library
-        // sound ships as an IMA4 .caf, so the lock-screen alert plays the
-        // user's pick and loops it like any system alarm. Imported songs aren't in the bundle → system sound
-        // there; the app's own ringer plays the real file once engaged.
-        // The bundled MP3 twin, or the system alarm sound for imports
-        // (which aren't in the bundle).
-        //
-        // An IMPORTED song has no bundled file, so the lock-screen alert used
-        // to fall back to the system alarm sound — not the sound the user
-        // set. It now gets a CAF copy in the app's Library/Sounds (the other
-        // place a named alert sound may live; the same copy the notification
-        // volley uses), so the alert plays the user's own song too.
+        // bundle (it does not accept .aiff; .wav is unreliable) or in
+        // Library/Sounds. Every library sound ships as an IMA4 .caf, so the
+        // lock-screen alert plays the user's pick and loops it like any
+        // system alarm. An imported song, or one too long for iOS, plays from
+        // a CAF copy in Library/Sounds (the notification volley uses the same).
         let chosen = AlarmSound.resolve(sound)
-        let bundledName = chosen.alarmKitSoundName
-            ?? NotificationSoundExporter.notificationSoundName(for: chosen)
+        let soundFile = NotificationSoundExporter.notificationSoundName(for: chosen)
         return AlarmManager.AlarmConfiguration(
             countdownDuration: nil,
             schedule: alarmSchedule,
             attributes: attributes,
             stopIntent: RearmOnStopIntent(alarmID: appID.uuidString),
             secondaryIntent: nil,
-            sound: bundledName != nil ? .named(bundledName!) : .default
+            sound: soundFile.map { .named($0) } ?? .default
         )
     }
 
@@ -947,6 +952,15 @@ final class AlarmKitScheduler {
     }
 
     #if DEBUG
+    /// Every registration the daemon holds: "<app alarm id> alarm|again <state>".
+    func debugRegistrations() async -> [String] {
+        (await Self.daemonAlarms() ?? []).map { alarm in
+            let app = appAlarmID(for: alarm.id)
+            let main = registrations[app]?.kitID == alarm.id
+            return "\(app.uuidString) \(main ? "alarm" : "again") \(alarm.state)"
+        }
+    }
+
     /// What the daemon holds right now, plus the pending local
     /// notifications: one line for the trace log.
     func debugSnapshot() async -> String {

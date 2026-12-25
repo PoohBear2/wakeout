@@ -102,7 +102,9 @@ final class SystemVolume {
     /// change that is not ours is undone at once. Safe to call repeatedly.
     func lockForAlarm(at level: Float = SystemVolume.alarmLevel) {
         let session = AVAudioSession.sharedInstance()
-        if lockedLevel == nil {
+        // (Still remembered from the last alarm while its victory tune
+        // plays: then what is set now is ours, not the user's.)
+        if lockedLevel == nil, savedLevels.isEmpty {
             savedLevels = [Self.routeKey: session.outputVolume]
         }
         lockedLevel = level
@@ -151,10 +153,10 @@ final class SystemVolume {
         setVolume(level)
     }
 
-    /// Let go of the lock and restore whatever the user had before the
-    /// alarm on the output that is in use now. No-op if nothing was locked.
-    func restore() {
-        guard lockedLevel != nil || !savedLevels.isEmpty else { return }
+    /// Let go of the lock but leave the volume where it is for the moment
+    /// (the buttons work again); `restore()` still puts the user's level back.
+    func unlock() {
+        guard lockedLevel != nil else { return }
         lockedLevel = nil
         observation?.invalidate()
         observation = nil
@@ -163,6 +165,13 @@ final class SystemVolume {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
         RingtonePlayer.shared.setCompensation(1)
+    }
+
+    /// Let go of the lock and restore whatever the user had before the
+    /// alarm on the output that is in use now. No-op if nothing was locked.
+    func restore() {
+        guard lockedLevel != nil || !savedLevels.isEmpty else { return }
+        unlock()
         let saved = savedLevels[Self.routeKey]
         savedLevels = [:]
         guard let saved else { return }

@@ -76,6 +76,46 @@ extension View {
     }
 }
 
+// MARK: - The banner
+
+/// The app's logo and name, and nothing else, at the very top of EVERY
+/// challenge screen the whole time it is up. A rule, not a decoration: a new
+/// kind of challenge must show it too. Big enough to notice at arm's length,
+/// small enough to leave the picture alone.
+struct WakeoutBanner: View {
+    var season: Season = .current
+
+    /// What the banner takes up, for screens that lay out around it.
+    static var height: CGFloat { Layout.isPad ? 92 : 62 }
+
+    var body: some View {
+        let h = Self.height, logo = h * 0.78
+        HStack(spacing: h * 0.17) {
+            Image("AppLogo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: logo, height: logo)
+                .clipShape(RoundedRectangle(cornerRadius: logo * 0.28, style: .continuous))
+            Wordmark(size: h * 0.62, season: season, sticker: false)
+        }
+        .padding(.leading, h * 0.2)
+        .padding(.trailing, h * 0.32)
+        .frame(height: h)
+        // White with a dark edge, like the success screen's cards: it stands
+        // out from any room, and any look's letters stand out from it.
+        .background(Capsule().fill(.white))
+        .overlay(Capsule().strokeBorder(MascotArt.ink, lineWidth: h * 0.045))
+        .background(Capsule().fill(MascotArt.ink).offset(y: h * 0.055)
+            .shadow(color: .black.opacity(0.35), radius: 8, y: 3))
+        .fixedSize()
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Wakeout")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("wakeout-banner")
+    }
+}
+
 // MARK: - Ways out
 
 struct CloseChallengeButton: View {
@@ -90,6 +130,7 @@ struct CloseChallengeButton: View {
         }
         .foregroundStyle(.white)
         .accessibilityLabel(L("Close"))
+        .frame(height: WakeoutBanner.height)   // level with the banner
     }
 }
 
@@ -400,8 +441,11 @@ struct CameraGameScreen<Scene: View, Header: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
 
-            header()
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            VStack(spacing: 10) {
+                WakeoutBanner(season: season)
+                header()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
             VStack(spacing: 10) {
                 if let pill, !detector.cameraDenied {

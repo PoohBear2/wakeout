@@ -340,17 +340,24 @@ struct AlarmsView: View {
 
     // MARK: - Header
 
+    private func greeting(_ date: Date, _ size: Font) -> some View {
+        Text(Greeting.text(for: date)).font(size.weight(.heavy)).tracking(-0.5)
+    }
+
     /// The page title is a wish for today — "Good morning!", "Happy
     /// Friday! 🎉", "Merry Christmas! 🎄" — with a small live "Rings in
     /// 7h 12m" line under it. Re-evaluated every 30 s.
     private var greetingHeader: some View {
         TimelineView(.periodic(from: .now, by: 30)) { tl in
             VStack(alignment: .leading, spacing: 3) {
-                Text(Greeting.text(for: tl.date))
-                    .font(.largeTitle.weight(.heavy))
-                    .tracking(-0.5)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
+                // One line if any size of it fits: a greeting that is a hair
+                // too wide used to drop just its emoji onto a second line.
+                ViewThatFits(in: .horizontal) {
+                    greeting(tl.date, .largeTitle).lineLimit(1)
+                    greeting(tl.date, .title).lineLimit(1)
+                    greeting(tl.date, .title2).lineLimit(1)
+                    greeting(tl.date, .largeTitle).lineLimit(2).minimumScaleFactor(0.7)
+                }
                 if let next = nextRing(after: tl.date) {
                     HStack(spacing: 4) {
                         Image(systemName: "bell.fill").font(.caption2)
@@ -374,6 +381,8 @@ struct AlarmsView: View {
     private func nextRing(after date: Date) -> Date? {
         store.wakeAlarms
             .filter(\.isEnabled)
+            // A one-off waiting for its wake-up check has rung: no "in 23h 59m".
+            .filter { !($0.repeatDays.isEmpty && engine.wakeCheck?.alarmID == $0.id) }
             .compactMap { $0.nextFireDate(after: date) }
             .min()
     }

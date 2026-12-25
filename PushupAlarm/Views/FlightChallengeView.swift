@@ -26,6 +26,7 @@ struct FlightChallengeView: View {
             FlightScore(score: detector.state.count, target: setup.isFreeWorkout ? nil : setup.targetAmount,
                         feed: detector.flight)
         }
+        .practiceMusic(ChallengeMusic.flight, setup: setup, finished: detector.isFinished)
     }
 
     /// What the player needs to be told, or nil while they are flying.
@@ -67,30 +68,36 @@ private struct FlightScore: View {
         let sinceCrash = shot.map { $0.time - $0.crashedAt } ?? .infinity
         let sinceScore = shot.map { $0.time - $0.scoredAt } ?? .infinity
         let crashed = sinceCrash < FlightGame.crashPause
-        VStack(spacing: 2) {
+        Group {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("\(score)")
-                    .font(.system(size: 72, weight: .heavy, design: .rounded))
+                    .font(.system(size: 60, weight: .heavy, design: .rounded))
                     .foregroundStyle(crashed ? Color(red: 1, green: 0.45, blue: 0.45) : .white)
                     .scaleEffect(reduceMotion ? 1 : 1 + 0.28 * max(0, 1 - sinceScore / 0.25))
                 if let target {
                     Text("/ \(target)")
-                        .font(.system(size: 34, weight: .heavy, design: .rounded))
+                        .font(.system(size: 30, weight: .heavy, design: .rounded))
                         .foregroundStyle(.white.opacity(0.85))
                 }
             }
             .monospacedDigit()
-            Text(crashed ? L("Bonk! Back to 0") : Exercise.flight.title.uppercased())
-                .font(crashed ? .headline.weight(.heavy) : .caption.weight(.heavy))
-                .tracking(crashed ? 0 : 1.6)
-                .foregroundStyle(.white.opacity(crashed ? 1 : 0.9))
-                // The pipe that was hit is right behind these words.
-                .padding(.horizontal, 14).padding(.vertical, 5)
-                .background(Capsule().fill(Color(red: 0.86, green: 0.16, blue: 0.26).opacity(crashed ? 0.92 : 0)))
         }
-        // Pipes pass right behind it: a soft plate keeps it readable.
-        .padding(.horizontal, 20).padding(.top, 2).padding(.bottom, 8)
-        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(.black.opacity(0.42)))
+        // Pipes pass right behind it: a soft plate keeps it readable. No
+        // bigger than the numbers, or Wakey disappears behind it up there.
+        .padding(.horizontal, 18).padding(.vertical, 1)
+        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(.black.opacity(0.42)))
+        .overlay(alignment: .bottom) {
+            if crashed {
+                Text(L("Bonk! Back to 0"))
+                    .font(.headline.weight(.heavy))
+                    .foregroundStyle(.white)
+                    .fixedSize()
+                    // The pipe that was hit is right behind these words.
+                    .padding(.horizontal, 14).padding(.vertical, 5)
+                    .background(Capsule().fill(Color(red: 0.86, green: 0.16, blue: 0.26).opacity(0.92)))
+                    .offset(y: 38)
+            }
+        }
         .offset(x: crashed && !reduceMotion ? 7 * sin(sinceCrash * 46) * max(0, 1 - sinceCrash / 0.4) : 0)
         .shadow(color: .black.opacity(0.35), radius: 8, y: 2)
         .accessibilityElement(children: .combine)

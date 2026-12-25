@@ -35,11 +35,18 @@ struct HuntChallengeView: View {
     private let pool = HuntStore.available()
     /// Only a real alarm owes an item; practice is free to play.
     private var isAlarm: Bool { !setup.showsClose && !setup.isFreeWorkout }
+    /// Where the banner sits on every challenge screen, and where it ends.
+    private static let bannerTop: CGFloat = 22
+    private static var belowBanner: CGFloat { bannerTop + WakeoutBanner.height + 10 }
     private var showsCamera: Bool { [.camera, .checking, .wrong, .unsure, .right].contains(phase) }
 
     var body: some View {
         ZStack {
             if showsCamera { finder } else { machine }
+
+            WakeoutBanner(season: season)
+                .padding(.top, Self.bannerTop)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
             exits
 
@@ -105,10 +112,10 @@ struct HuntChallengeView: View {
                 buttons
             }
             .padding(.horizontal, 20)
-            .padding(.top, 34)
             .padding(.bottom, 64)
             .readableColumn(Layout.narrowColumn)
             .fillsPad()
+            .padding(.top, Self.belowBanner)
         }
     }
 
@@ -258,7 +265,7 @@ struct HuntChallengeView: View {
                 if !camera.denied { verdict }
                 if phase == .camera, !camera.denied { controls } else if phase == .wrong || phase == .unsure { retry }
             }
-            .padding(.top, 6)
+            .padding(.top, Self.belowBanner)
             .padding(.bottom, 64)
         }
     }
@@ -418,7 +425,8 @@ struct HuntChallengeView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
         }
-        .padding(16)
+        .padding([.horizontal, .bottom], 16)
+        .padding(.top, Self.bannerTop)
     }
 
     #if DEBUG

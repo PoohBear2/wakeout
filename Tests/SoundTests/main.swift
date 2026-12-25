@@ -75,9 +75,9 @@ func exercise(_ source: URL, into dir: URL, label: String, expectLoud: Bool = tr
     player.numberOfLoops = -1
     check("\(label): player has audio", player.duration > 0.02, "duration \(player.duration)")
     check("\(label): player prepares", player.prepareToPlay())
+    player.volume = 0                               // never out loud: the level is measured below
     let started = player.play()
     check("\(label): player starts", started && player.isPlaying)
-    player.setVolume(0.15, fadeDuration: 0.01)      // the dip under a rep ding
     player.stop()
 
     // 2. What it sounds like.
@@ -229,6 +229,27 @@ for i in 0..<150 {
     do { let w = try AVAudioFile(forWriting: f, settings: settings); try w.write(from: buf) } catch { continue }
     exercise(f, into: dir5, label: "rand\(i) \(Int(sr))Hz \(ch)ch \(seconds)s amp \(amp) \(ext)", noise: noise)
 }
+
+// MARK: - 6b. The songs that ship with the app
+
+section("Bundled songs: iOS gets one it can play")
+let library = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../PushupAlarm/Audio").standardizedFileURL
+var shortened = 0
+for file in files(library) where file.pathExtension == "caf" {
+    let sound = AlarmSound(fileName: file.lastPathComponent, isCustom: false, url: file)
+    guard let whole = decode(file), let name = NotificationSoundExporter.notificationSoundName(for: sound) else {
+        check("\(file.lastPathComponent): has a lock-screen sound", false); continue
+    }
+    if name == sound.fileName { check("\(name): short enough as it is", whole.seconds <= 29.6, "\(whole.seconds) s"); continue }
+    shortened += 1
+    let copy = NotificationSoundExporter.soundsDirectory.appendingPathComponent(name)
+    if let cut = decode(copy) {
+        check("\(name): only for a song that is too long", whole.seconds > 29)
+        check("\(name): 29 s, loud", cut.seconds <= 29.6 && cut.seconds > 28 && cut.peak >= 0.5, "\(cut.seconds) s, peak \(cut.peak)")
+    } else { check("\(name): decodes", false) }
+    try? FileManager.default.removeItem(at: copy)
+}
+check("the long songs were found", shortened >= 4, "\(shortened)")
 
 // MARK: - 7. Names
 

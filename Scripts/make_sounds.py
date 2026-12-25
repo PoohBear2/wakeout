@@ -436,7 +436,7 @@ def _():
     for k in range(3): s.fx(W, k * 4.5, dur=6, vel=110)
     return s.render(14)
 @sound('rainfall')
-def _():
+def _():   # the shipped file went through level_rain.py: as rendered it is too quiet for a phone
     s = Song(); R = s.inst(0, RAIN); T = s.inst(1, THUNDER)
     for k in range(3): s.fx(R, k * 4.0, dur=6, vel=110)
     s.fx(T, 5.5, key=55, dur=5, vel=80)

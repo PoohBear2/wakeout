@@ -477,7 +477,7 @@ final class ExerciseDetector: ObservableObject {
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "debugTraceVolume") { DebugHooks.log("✅ rep \(n) (ding)") }
             #endif
-            RepSounds.shared.rep()
+            if exercise == .flight { RepSounds.shared.point() } else { RepSounds.shared.rep() }
         case .holdBegan:
             RepSounds.shared.bottom()
         case .holdPaused, .lost:

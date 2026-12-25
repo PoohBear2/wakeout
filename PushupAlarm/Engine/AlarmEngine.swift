@@ -276,19 +276,21 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     // MARK: - Scheduling
 
     /// Runs on EVERY alarm change (add / edit / delete / toggle), at launch,
-    /// and after every resolved challenge. Order matters: the daemon sync is
-    /// first so an edited alarm is re-registered immediately.
+    /// and after every resolved challenge.
     func rescheduleAll(_ alarms: [Alarm]) {
         // The entitlement is deliberately NOT consulted anywhere in here:
         // the paywall gates the app's UI (`ContentView`), never an alarm.
         // One that is set rings and can be beaten even if the plan lapsed.
+
+        // Which alarms did the user just (re)set, or take away? First: it
+        // decides what is still outstanding, which the sync goes by.
+        noteScheduleChanges(alarms)
+
         // Mirror the store into the system daemon (diff-based — untouched
         // alarms are left alone; see AlarmKitScheduler).
         alarmKitSync(alarms)
 
-        // Contract bookkeeping: which alarms did the user just (re)set, and
-        // when is each enabled alarm SUPPOSED to fire?
-        noteScheduleChanges(alarms)
+        // Contract bookkeeping: when is each enabled alarm SUPPOSED to fire?
         recordExpectedFires(alarms)
 
         // Notifications carry no alarms. The two reminders are replaced in
@@ -444,7 +446,16 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// `recordExpectedFires`, which would otherwise carry the stale record
     /// forward and ring — or retire and switch off — the alarm the user has
     /// just set. An alarm whose challenge is up right now is left alone.
+    ///
+    /// A pending wake-up check goes the same way: it asks about a ring of
+    /// the alarm as it was. Once that alarm is deleted, switched off or set
+    /// to another time, the check is over — or it would ring for an alarm
+    /// that is gone, or switch the new time off when it is answered.
     private func noteScheduleChanges(_ alarms: [Alarm]) {
+        if let check = wakeCheck, !alarms.contains(where: { $0.id == check.alarmID && $0.isEnabled }) {
+            Self.trace("wake-up check dropped: its alarm is gone or switched off")
+            clearWakeCheck(cancelGuard: true)
+        }
         let stored = defaults.dictionary(forKey: schedulesKey) as? [String: [String: Any]]
         let now = Date().timeIntervalSince1970
         var next: [String: [String: Any]] = [:]
@@ -461,8 +472,11 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             // nothing is known to have changed, so nothing is reset.
             guard stored != nil else { next[key] = ["sig": signature]; continue }
             next[key] = ["sig": signature, "at": now]
-            guard ringingAlarm?.id != alarm.id, unsatisfiedAlarmID != alarm.id,
-                  wakeCheck?.alarmID != alarm.id else { continue }
+            guard ringingAlarm?.id != alarm.id, unsatisfiedAlarmID != alarm.id else { continue }
+            if wakeCheck?.alarmID == alarm.id {
+                Self.trace("wake-up check dropped: its alarm was set to another time")
+                clearWakeCheck(cancelGuard: true)
+            }
             Self.trace("schedule of \(alarm.id) changed → \(signature): clean slate")
             if records.removeValue(forKey: key) != nil { recordsChanged = true }
             if defaults.string(forKey: pendingChallengeKey) == key {
@@ -688,6 +702,11 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     }
 
     func appBecameActive() {
+        // A ring that began behind the lock screen: the game is on screen
+        // now, so its music takes over from the alarm tone.
+        if challengeIsUp, let ringing = ringingAlarm {
+            RingtonePlayer.shared.setRingMusic(ChallengeMusic.file(for: ringing.exercise, song: ringing.song))
+        }
         // Takeover, in priority order: a live system alert (or one recorded by
         // the "Do pushups" intent) first, then any fire that passed while we
         // were dead with the pushups never done.
@@ -835,10 +854,14 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
 #endif
     }
 
+    /// Alarms whose latest ring is not over yet: the challenge is owed, or a
+    /// wake-up check is waiting for its answer.
+    private var outstanding: Set<UUID> { Set([unsatisfiedAlarmID, wakeCheck?.alarmID].compactMap { $0 }) }
+
     private func alarmKitSync(_ alarms: [Alarm]) {
 #if canImport(AlarmKit)
         if alarmKitActive, #available(iOS 26.0, *) {
-            AlarmKitScheduler.shared.sync(alarms: alarms)
+            AlarmKitScheduler.shared.sync(alarms: alarms, outstanding: outstanding)
         }
 #endif
     }
@@ -904,7 +927,11 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     private func armTerminationGuard() {
 #if canImport(AlarmKit)
         if alarmKitActive, #available(iOS 26.0, *) {
-            guard let id = ringingAlarm?.id ?? unsatisfiedAlarmID else { return }
+            // Only while a challenge is really unanswered. `ringingAlarm`
+            // stays set through the success screen, and swiping the app
+            // away from THERE used to arm the alarm that had just been
+            // beaten: it rang again 3 seconds later, for ten minutes.
+            guard let id = challengeIsUp ? ringingAlarm?.id : unsatisfiedAlarmID else { return }
             // `willTerminate` is the LAST code this process runs: the moment
             // it returns, the process exits and any Tasks still queued are
             // simply thrown away — a fire-and-forget `Task { … }` here would
@@ -935,7 +962,7 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     private func alarmKitVerify(_ alarms: [Alarm]) async -> Bool {
 #if canImport(AlarmKit)
         if alarmKitActive, #available(iOS 26.0, *) {
-            return await AlarmKitScheduler.shared.verify(alarms: alarms)
+            return await AlarmKitScheduler.shared.verify(alarms: alarms, outstanding: outstanding)
         }
 #endif
         return true
@@ -1077,8 +1104,16 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         // for its free equivalent if they aren't Pro, and — for a "Surprise
         // me" alarm — today's exercise drawn now. A re-ring of the same
         // occurrence (app killed mid-challenge) keeps the exercise it drew.
-        let alarm = prepared(stored, sameOccurrence: unsatisfiedAlarmID == stored.id)
+        var alarm = prepared(stored, sameOccurrence: unsatisfiedAlarmID == stored.id)
         let fileName = AlarmSound.resolve(alarm.sound).fileName
+        // "Mix it up" is settled here, once: the screen shows, and dances
+        // to, the very track that is playing.
+        if alarm.exercise == .dance { alarm.song = DanceTrack.pick(alarm.song).id }
+        // Dance and the flying game are played to their own music, from the
+        // ring's first note. Only on screen, though: while the phone is
+        // still locked the alarm sounds like the alarm that was set
+        // (`appBecameActive` brings the music in).
+        if !inBackground { RingtonePlayer.shared.setRingMusic(ChallengeMusic.file(for: alarm.exercise, song: alarm.song)) }
 
         let audible = RingtonePlayer.shared.startRinging(fileName: fileName, calm: alarm.isBedtime)
         if inBackground, !audible {
@@ -1149,7 +1184,9 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
                 let engine = AlarmEngine.shared
                 guard let ringing = engine.ringingAlarm, engine.completion == nil else { return }
                 let audible = RingtonePlayer.shared.startRinging(fileName: fileName, calm: calm)
-                if !calm { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) }
+                // Not over a game's music: the buzzing of a phone propped on
+                // a table is loud, and shakes the camera the game sees with.
+                if !calm, !RingtonePlayer.shared.isPlayingMusic { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) }
                 // The guard is the system's own alarm, held just out of
                 // reach while OUR tone is ringing. If our tone has gone
                 // quiet and will not restart, stop holding it back: within
@@ -1194,7 +1231,7 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         #if DEBUG
         DebugHooks.mark("T watchdog")
         #endif
-        RingtonePlayer.shared.stopRinging()
+        RingtonePlayer.shared.stopRinging(victoryNext: true)
         #if DEBUG
         DebugHooks.mark("T stopRinging")
         #endif
@@ -1216,7 +1253,6 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         #if DEBUG
         DebugHooks.mark("T analytics")
         #endif
-        let engagedAt = defaults.object(forKey: unsatisfiedSinceKey) as? TimeInterval
         clearUnsatisfied()
         markResolved(alarm)
         defaults.removeObject(forKey: surpriseChoiceKey(alarm.id))
@@ -1246,7 +1282,7 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             // it down) goes now, not when the celebration is dismissed.
             if let store { alarmKitSync(store.alarms) }
         }
-        absorbRings(overlapping: alarm, since: engagedAt)
+        absorbRings(answeredBy: alarm)
         #if DEBUG
         DebugHooks.mark("T reminders")
         #endif
@@ -1265,19 +1301,18 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         // ringingAlarm stays set so the cover remains and shows the celebration.
     }
 
-    /// One workout answers every alarm that came due WHILE it was being
-    /// done. People set a second alarm a few minutes after the first as a
-    /// backup; it fires mid-workout (and is silenced, because a challenge is
-    /// already up) — and used to ring a whole new challenge the instant the
-    /// first one was finished. The user is demonstrably up and has just
-    /// exercised: that ring is answered too.
-    private func absorbRings(overlapping finished: Alarm, since engagedAt: TimeInterval?) {
+    /// One workout answers every alarm that has already come due. People set
+    /// a second and third alarm a few minutes after the first as a backup:
+    /// they go off during the workout, or were slept through before it —
+    /// and each used to ring a whole new challenge the instant the last one
+    /// was finished. The user is demonstrably up and has just exercised:
+    /// those rings are answered too. (Alarms still to come are not touched.)
+    private func absorbRings(answeredBy finished: Alarm) {
         guard let store else { return }
-        let records = (defaults.dictionary(forKey: expectedFiresKey) as? [String: TimeInterval]) ?? [:]
         let now = Date().timeIntervalSince1970
-        let from = (engagedAt ?? now) - 60
         for other in store.alarms where other.id != finished.id && other.isEnabled && !other.isBedtime {
-            guard let due = records[other.id.uuidString], due >= from, due <= now else { continue }
+            guard scheduleOwes(other, now: now) else { continue }
+            Self.trace("\(other.id) had come due too: answered by the same workout")
             alarmKitStop(other.id)
             alarmKitCancelRearm(other.id)
             if defaults.string(forKey: pendingChallengeKey) == other.id.uuidString {
@@ -1287,6 +1322,9 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
             refreshExpectedFire(for: other)
             disableIfOneOff(other)
         }
+        // "Still up?" about an earlier alarm, asked while this one was being
+        // beaten: the workout is the answer.
+        if let check = wakeCheck, check.alarmID != finished.id, check.isDue { endWakeCheck() }
     }
 
     /// The coach's report for the session that just ended, if it produced
@@ -1345,6 +1383,10 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         let canRering = alarmKitActive
         #endif
         guard canRering else { return false }
+        // One question at a time. An older alarm's check is replaced by this
+        // one — re-ring and all: left in the system it rang for a check
+        // that was no longer on screen and could not be answered.
+        if let older = wakeCheck, older.alarmID != alarm.id { endWakeCheck() }
         let due = Date().addingTimeInterval(TimeInterval(alarm.wakeCheckMinutes * 60))
         let check = WakeCheck(alarmID: alarm.id, dueAt: due,
                               deadline: due.addingTimeInterval(Self.wakeCheckAnswerWindow))
@@ -1389,14 +1431,19 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// alarm's occurrence is finally over.
     func confirmAwake() {
         guard let check = wakeCheck, check.isDue else { return }
-        let id = check.alarmID
         #if DEBUG
         DebugHooks.log("👀 wake-up check answered: re-ring cancelled")
         #endif
+        endWakeCheck()
+    }
+
+    /// The pending check is over for good: no re-ring, and a one-off that
+    /// was kept switched on only for the check goes off — it must not come
+    /// back tomorrow.
+    private func endWakeCheck() {
+        guard let check = wakeCheck else { return }
         clearWakeCheck(cancelGuard: true)
-        if let alarm = store?.alarms.first(where: { $0.id == id }) {
-            disableIfOneOff(alarm)
-        }
+        if let alarm = store?.alarms.first(where: { $0.id == check.alarmID }) { disableIfOneOff(alarm) }
     }
 
     private func clearWakeCheck(cancelGuard: Bool) {
@@ -1435,14 +1482,9 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
     /// app wasn't running has already rung through the system; if the alarm
     /// isn't ringing now, forget it.
     private func expireStaleWakeCheck() {
-        guard let check = wakeCheck, ringingAlarm == nil, let store,
+        guard let check = wakeCheck, ringingAlarm == nil, store != nil,
               Date().timeIntervalSince(check.deadline) > 15 * 60 else { return }
-        clearWakeCheck(cancelGuard: true)
-        // A one-off was kept switched on only for the check; it is over now,
-        // and must not come back tomorrow.
-        if let alarm = store.alarms.first(where: { $0.id == check.alarmID }) {
-            disableIfOneOff(alarm)
-        }
+        endWakeCheck()
     }
 
     /// A free workout (the alarm list's workout button — no alarm ringing)
@@ -1477,6 +1519,7 @@ final class AlarmEngine: NSObject, ObservableObject, UNUserNotificationCenterDel
         DebugHooks.mark("finishCelebration begin")
         defer { DebugHooks.mark("finishCelebration end") }
         #endif
+        RingtonePlayer.shared.stopVictory()
         ringingAlarm = nil
         // Full re-sync: fresh missed-fire records, one-off alarms re-registered
         // for their next occurrence if re-enabled.

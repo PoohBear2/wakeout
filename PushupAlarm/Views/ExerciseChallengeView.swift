@@ -204,11 +204,26 @@ struct ExerciseChallengeView: View {
                 // always there (nothing done just closes).
                 if showsClose, !isFreeWorkout {
                     CloseChallengeButton { dismiss() }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.leading, landscape ? 0 : -6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
 
-                counter
+                if landscape {
+                    // On its side there is no height to spare under the
+                    // banner: the count goes in the corner, off the person
+                    // (and clear of the status bar at the phone's top).
+                    WakeoutBanner()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    counter
+                        .padding(.leading, showsClose && !isFreeWorkout ? 100 : 44)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    VStack(spacing: 8) {
+                        WakeoutBanner()
+                        counter
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
 
                 guideButton
 
@@ -274,7 +289,8 @@ struct ExerciseChallengeView: View {
 
     /// Shows / hides the how-to card. Top-right of the HUD, which is a free
     /// corner for every exercise in both orientations (close is top-left,
-    /// the count top-centre, status and Finish along the bottom).
+    /// the count top-centre or top-left, the banner at the top, status and
+    /// Finish along the bottom).
     @ViewBuilder
     private var guideButton: some View {
         if exercise != .pushup {
@@ -295,6 +311,8 @@ struct ExerciseChallengeView: View {
                     .foregroundStyle(showGuide ? .black : .white)
             }
             .accessibilityLabel(L("How to do it"))
+            .frame(height: WakeoutBanner.height)
+            .padding(.trailing, landscape ? 0 : -6)   // room beside the banner on a small phone
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
     }

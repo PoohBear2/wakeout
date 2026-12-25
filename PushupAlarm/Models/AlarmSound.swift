@@ -187,13 +187,6 @@ struct AlarmSound: Identifiable, Hashable {
         return .default
     }
 
-    /// The bundled file for AlarmKit's lock-screen alert (`.named`), which
-    /// only accepts mp3/caf from the bundle. Every library sound ships as
-    /// an IMA4 .caf, so it's the same file; imports have no bundled copy
-    /// (nil → the system alarm sound on the lock screen, the real file
-    /// everywhere else).
-    var alarmKitSoundName: String? { isCustom ? nil : fileName }
-
     /// Where this sound's audio lives: the bundle, or the custom folder.
     var url: URL? {
         if isCustom { return Self.customDirectory.appendingPathComponent(fileName) }

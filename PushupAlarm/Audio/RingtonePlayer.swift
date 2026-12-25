@@ -18,8 +18,10 @@ import AVFoundation
 ///
 /// This class provides:
 ///   1. **The loud ringtone** — a looping alarm tone at full volume, chosen
-///      per alarm.
+///      per alarm. A challenge with music of its own (dance, the flying game)
+///      plays THAT in the tone's place.
 ///   2. **Preview** — plays a sound once for the picker (Milestone 5).
+///   3. **The victory tune** — once, on the success screen.
 @MainActor
 final class RingtonePlayer: NSObject {
     static let shared = RingtonePlayer()
@@ -88,7 +90,7 @@ final class RingtonePlayer: NSObject {
     /// What the current ring was asked to play (nil when silent).
     private var ringRequest: (fileName: String, calm: Bool)?
 
-    private var isIdle: Bool { !isRinging && previewPlayer == nil && !previewSessionOpen }
+    private var isIdle: Bool { !isRinging && previewPlayer == nil && victoryPlayer == nil && !previewSessionOpen }
     private var sessionRelease: DispatchWorkItem?
 
     /// Release the session only when nothing needs it — a moment LATER, and
@@ -149,23 +151,25 @@ final class RingtonePlayer: NSObject {
             return true
         }
         stopPreview()
+        endVictory()       // a new ring over the last one's success screen
         let sessionUp = activateSession()
         // The lock goes on BEFORE the first sample: the ring starts at its
         // fixed level, not at whatever the phone was left on.
         SystemVolume.shared.lockForAlarm(at: level)
         // A player that was silenced (an interruption, the camera starting)
-        // is resumed where it was; otherwise the user's sound — or, if that
-        // file cannot be opened or will not start (a damaged or protected
-        // import), the Classic tone. An alarm NEVER rings in silence because
-        // of the file behind it.
+        // is resumed where it was; otherwise the challenge's music or the
+        // user's sound — or, if that file cannot be opened or will not start
+        // (a damaged or protected import), the Classic tone. An alarm NEVER
+        // rings in silence because of the file behind it.
+        let wanted = music ?? fileName
         var candidate: (AVAudioPlayer, String)?
-        if let player = ringPlayer, let file = ringingFile, ringRequest?.fileName == fileName {
-            candidate = (player, file)
+        if let player = ringPlayer, ringRequest?.fileName == fileName, ringingFile == wanted, player.play() {
+            candidate = (player, wanted)
         }
-        if candidate == nil || !(candidate!.0.play()) {
-            candidate = Self.loopingPlayer(for: song.map { [$0, fileName] } ?? [fileName])
+        for files in [[wanted, fileName], [fileName]] where candidate == nil {
+            if let fresh = Self.loopingPlayer(for: files), fresh.0.play() { candidate = fresh }
         }
-        guard let (player, played) = candidate, player.isPlaying || player.play() else {
+        guard let (player, played) = candidate else {
             AlarmEngine.trace("ring: could NOT start \(fileName) (session \(sessionUp ? "up" : "refused"))")
             // Nothing is ringing: do not leave the phone's volume held, and
             // do not claim a ring. The caller keeps the system alarm armed.
@@ -173,11 +177,11 @@ final class RingtonePlayer: NSObject {
             return false
         }
         ringRequest = (fileName, calm)
-        player.volume = (ducked ? Self.duckedVolume : 1) * compensation
+        player.volume = duckLevel * compensation
         ringPlayer = player
         ringingFile = played
         isRinging = true
-        AlarmEngine.trace("ring: playing \(played)\(played == fileName ? "" : " (FALLBACK for \(fileName))") "
+        AlarmEngine.trace("ring: playing \(played)\(played == wanted ? "" : " (FALLBACK for \(wanted))") "
                           + String(format: "%.1fs loop, volume %.2f, started=%d",
                                    player.duration, player.volume, player.isPlaying ? 1 : 0))
         #if DEBUG
@@ -194,14 +198,15 @@ final class RingtonePlayer: NSObject {
     /// Cancels a system volume that sits ABOVE the lock until the lock has
     /// put it back (1 = nothing to cancel). See `VolumeLockPolicy`.
     private var compensation: Float = 1
-    private var ducked = false
+    /// 1, or where a feedback sound has the music / tone held down to.
+    private var duckLevel: Float = 1
 
     func setCompensation(_ gain: Float) {
         guard gain != compensation else { return }
         compensation = gain
         // Applied at once, not faded: the whole point is to beat the press.
         // (A duck fade in flight is simply cut to its end value.)
-        ringPlayer?.volume = (ducked ? Self.duckedVolume : 1) * gain
+        ringPlayer?.volume = duckLevel * gain
     }
 
     /// The file the ring is actually playing right now (nil when silent).
@@ -256,17 +261,19 @@ final class RingtonePlayer: NSObject {
     /// Momentarily drop the ringtone's volume so a short feedback sound
     /// (the rep dings) is clearly LOUDER than the alarm, then fade back up.
     /// Safe to call repeatedly — overlapping ducks just extend each other.
-    /// (System volume stays locked; only our own player dips.)
+    /// (System volume stays locked; only our own player dips.) A game's
+    /// music only leans back a little: it should not pump with every point.
     func duck(for duration: TimeInterval) {
-        guard isRinging, let player = ringPlayer else { return }
+        guard let player = isRinging ? ringPlayer : practiceMusicPlayer else { return }
         unduckWorkItem?.cancel()
-        ducked = true
-        player.setVolume(Self.duckedVolume * compensation, fadeDuration: 0.04)
+        duckLevel = isRinging && !isPlayingMusic ? Self.duckedVolume : Self.duckedMusicVolume
+        player.setVolume(duckLevel * compensation, fadeDuration: 0.04)
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.ducked = false
-                self.ringPlayer?.setVolume(self.compensation, fadeDuration: 0.30)
+                self.duckLevel = 1
+                (self.isRinging ? self.ringPlayer : self.practiceMusicPlayer)?
+                    .setVolume(self.compensation, fadeDuration: 0.30)
             }
         }
         unduckWorkItem = item
@@ -274,12 +281,15 @@ final class RingtonePlayer: NSObject {
     }
 
     /// Stop the loud ringtone (called the moment the pushups are completed).
-    func stopRinging() {
+    /// `victoryNext`: the success screen is about to play its tune. The
+    /// buttons work again at once, but the volume stays where it is until
+    /// the tune is over: a phone left on 0 would win in silence.
+    func stopRinging(victoryNext: Bool = false) {
         unduckWorkItem?.cancel()
         unduckWorkItem = nil
-        ducked = false
+        duckLevel = 1
         ringRequest = nil
-        song = nil
+        music = nil
         if let player = ringPlayer {
             // Silent at once; the (blocking) teardown happens off the main
             // thread so the success screen is responsive immediately.
@@ -289,64 +299,150 @@ final class RingtonePlayer: NSObject {
         ringPlayer = nil
         ringingFile = nil
         isRinging = false
-        SystemVolume.shared.restore()   // put the user's pre-alarm volume back
+        if victoryNext {
+            SystemVolume.shared.unlock()
+            // …and if the tune never comes, the volume goes back anyway.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isRinging, self.victoryPlayer == nil else { return }
+                    SystemVolume.shared.restore()
+                }
+            }
+        } else {
+            SystemVolume.shared.restore()   // put the user's pre-alarm volume back
+        }
         deactivateSessionIfIdle()
     }
 
-    // MARK: - Dance mode's song
+    // MARK: - Victory tune
 
-    /// The song dance mode wants during this ring. It takes the alarm
-    /// tone's place in the SAME player slot, so everything that protects
-    /// the ring — the volume lock, the watchdog, coming back after a call,
-    /// falling back when a file won't play — protects the song too.
-    private var song: String?
+    private var victoryPlayer: AVAudioPlayer?
+    private var victoryEnd: DispatchWorkItem?
+    /// Set while the success screen wants its tune (loading included).
+    private var victoryWanted = false
 
-    /// Swap the ring over to a song. If the song can't be played the alarm
-    /// simply keeps ringing with its own tone.
-    func setRingSong(_ fileName: String) {
-        guard song != fileName else { return }
-        song = fileName
-        guard isRinging, ringPlayer?.isPlaying == true, ringingFile != fileName else { return }
-        // Opening a song takes a moment, and the dance floor is about to
-        // draw its first frame: load it aside, and swap when it is ready.
-        // The alarm's own tone rings on until then.
-        guard let url = Self.url(forFile: fileName) else { return }
+    /// The success screen's tune, once through. `soft` is the bedtime one.
+    func playVictory(soft: Bool = false) {
+        guard !isRinging, !victoryWanted, let url = Self.url(forFile: ChallengeMusic.victory) else { return }
+        victoryWanted = true
+        stopPreview()
+        // Opened away from the main thread: the success screen is drawing
+        // its first frames at this very moment.
         Task {
-            guard let player = await Task.detached(priority: .userInitiated, operation: { LoadedSong(url) }).value.player else {
-                AlarmEngine.trace("ring: the dance song \(fileName) won't play; the alarm tone goes on")
+            let loaded = await Task.detached(priority: .userInitiated, operation: { LoadedSong(url, loops: 0) }).value.player
+            guard victoryWanted, !isRinging else { return }
+            guard let player = loaded else { victoryWanted = false; return }
+            activateSession()
+            player.volume = soft ? 0.35 : 0.85
+            guard player.play() else {
+                AlarmEngine.trace("victory: could NOT start")
                 return
             }
-            // The alarm may have ended, or another song been picked, meanwhile.
-            guard isRinging, song == fileName, ringPlayer?.isPlaying == true, ringingFile != fileName else { return }
-            player.volume = (ducked ? Self.duckedVolume : 1) * compensation
+            victoryPlayer = player
+            AlarmEngine.trace("victory: playing \(ChallengeMusic.victory)")
+            let end = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.stopVictory() } }
+            victoryEnd = end
+            DispatchQueue.main.asyncAfter(deadline: .now() + player.duration + 0.2, execute: end)
+        }
+    }
+
+    /// Done was tapped, or the tune is over: the volume goes back to what it
+    /// was before the alarm.
+    func stopVictory() {
+        guard victoryWanted else { return }
+        let fading = victoryPlayer
+        endVictory()
+        guard !isRinging else { return }
+        if let fading, fading.isPlaying {
+            // Faded, not cut — and the volume moves only once it is quiet.
+            fading.setVolume(0, fadeDuration: 0.25)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                MainActor.assumeIsolated {
+                    DispatchQueue.global(qos: .userInitiated).async { fading.stop() }
+                    guard let self, !self.isRinging, self.victoryPlayer == nil else { return }
+                    SystemVolume.shared.restore()
+                }
+            }
+        } else {
+            SystemVolume.shared.restore()
+        }
+        deactivateSessionIfIdle()
+    }
+
+    /// Forget the tune; a new ring also silences it on the spot.
+    private func endVictory() {
+        victoryWanted = false
+        victoryEnd?.cancel()
+        victoryEnd = nil
+        victoryPlayer = nil
+    }
+
+    // MARK: - A challenge's own music
+
+    /// What plays INSTEAD of the alarm tone during this ring: the dance
+    /// song, or the flying game's music. It sits in the SAME player slot, so
+    /// everything that protects the ring — the volume lock, the watchdog,
+    /// coming back after a call, falling back when a file won't play —
+    /// protects the music too.
+    private var music: String?
+
+    /// Is it the challenge's music that is playing, rather than an alarm tone?
+    var isPlayingMusic: Bool { isAudible && music != nil && ringingFile == music }
+
+    /// Give the ring over to a challenge's music. Before the ring starts it
+    /// is simply what the ring plays; during one it is swapped in. If it
+    /// can't be played the alarm keeps ringing with its own tone.
+    func setRingMusic(_ fileName: String?) {
+        guard let fileName, music != fileName || (isRinging && ringingFile != fileName) else { return }
+        music = fileName
+        guard isRinging else { return }
+        // Opening a song takes a moment, and the game is about to draw its
+        // first frame: load it aside, and swap when it is ready.
+        guard let url = Self.url(forFile: fileName) else { return }
+        Task {
+            guard let player = await Task.detached(priority: .userInitiated, operation: { LoadedSong(url, loops: -1) }).value.player else {
+                AlarmEngine.trace("ring: the music \(fileName) won't play; the alarm tone goes on")
+                return
+            }
+            // The alarm may have ended, or other music been asked for,
+            // meanwhile. (NOT required: that the tone is playing right now.
+            // The system's own alert interrupts it at the start of a ring,
+            // and the music used to be dropped for good because of it.)
+            guard isRinging, music == fileName, ringingFile != fileName else { return }
+            player.volume = duckLevel * compensation
             guard player.play() else { return }
             let old = ringPlayer
             ringPlayer = player
             ringingFile = fileName
             DispatchQueue.global(qos: .userInitiated).async { old?.stop() }
-            AlarmEngine.trace("ring: now playing the dance song \(fileName)")
+            AlarmEngine.trace("ring: now playing the music \(fileName)")
         }
     }
 
-    /// A looping player opened away from the main thread and then handed to
+    /// A player opened away from the main thread and then handed to
     /// it, used by nobody else in between. Nil when the file holds no audio.
     private struct LoadedSong: @unchecked Sendable {
         let player: AVAudioPlayer?
-        nonisolated init(_ url: URL) {
+        nonisolated init(_ url: URL, loops: Int) {
             let player = try? AppAudioPlayer(contentsOf: url)
-            player?.numberOfLoops = -1
+            player?.numberOfLoops = loops
             self.player = player.flatMap { $0.duration > 0.02 && $0.prepareToPlay() ? $0 : nil }
         }
     }
 
-    /// Practice and try-outs: the song on its own, looping, at the phone's
+    /// Practice and try-outs: the music on its own, looping, at the phone's
     /// normal volume.
-    func startPracticeSong(_ fileName: String) {
+    func startPracticeMusic(_ fileName: String) {
         guard !isRinging else { return }
         if preview(fileName: fileName) || preview(fileName: DanceTrack.all[0].fileName) {
             previewPlayer?.numberOfLoops = -1
+            practiceMusicPlayer = previewPlayer
         }
     }
+
+    /// The practice music that is playing, if any (it lives in the preview slot).
+    private weak var practiceMusicPlayer: AVAudioPlayer?
+    var isPlayingPracticeMusic: Bool { !isRinging && practiceMusicPlayer?.isPlaying == true }
 
     /// Where the song is, in seconds: what the lights and Wakey dance to.
     var songTime: TimeInterval? {
@@ -374,6 +470,8 @@ final class RingtonePlayer: NSObject {
 
     /// The ring's level under a rep ding.
     private static let duckedVolume: Float = 0.15
+    /// A game's music under a point or a crash.
+    private static let duckedMusicVolume: Float = 0.45
 
     /// Play a sound for the picker (looping, so the seam is audible too).
     /// Stops any prior preview. False when the file cannot be played.
@@ -398,6 +496,19 @@ final class RingtonePlayer: NSObject {
 
     /// Whether a picker preview is currently audible.
     var isPreviewing: Bool { previewPlayer?.isPlaying ?? false }
+
+    #if DEBUG
+    /// The way the system cuts in: whatever rings goes quiet, unasked.
+    func debugInterrupt() { ringPlayer?.pause() }
+
+    /// What can be heard right now, for Tests/FlowTests.
+    var debugNowPlaying: String {
+        if isRinging { return "ring " + (isAudible ? ringingFile ?? "?" : "SILENT") }
+        if victoryPlayer?.isPlaying == true { return "victory " + ChallengeMusic.victory }
+        if let p = previewPlayer, p.isPlaying { return "practice " + (p.url?.lastPathComponent ?? "?") }
+        return ""
+    }
+    #endif
 
     func stopPreview() {
         previewPlayer?.stop()

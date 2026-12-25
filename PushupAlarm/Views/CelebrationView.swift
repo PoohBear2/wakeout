@@ -89,9 +89,12 @@ struct CelebrationView: View {
             #if DEBUG
             DebugHooks.mark("celebration appeared")
             #endif
+            RingtonePlayer.shared.playVictory(soft: info.isBedtime)
             withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) { appeared = true }
             withAnimation(.spring(response: 0.45, dampingFraction: 0.55).delay(0.75)) { starLanded = true }
         }
+        .onDisappear { RingtonePlayer.shared.stopVictory() }
+        .onAppActivity { active in if !active { RingtonePlayer.shared.stopVictory() } }
         #if DEBUG
         .onDisappear { DebugHooks.mark("celebration gone") }
         .task {

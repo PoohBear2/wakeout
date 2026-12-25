@@ -31,7 +31,7 @@ struct RingingView: View {
                     // is just the immediate first assertion when the cover lands.
                     RingtonePlayer.shared.startRinging(fileName: AlarmSound.resolve(alarm.sound).fileName,
                                                        calm: alarm.isBedtime)
-                    if !alarm.isBedtime { vibrate() }
+                    if !alarm.isBedtime, !RingtonePlayer.shared.isPlayingMusic { vibrate() }
                 }
             }
         }

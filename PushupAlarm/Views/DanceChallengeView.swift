@@ -35,24 +35,9 @@ struct DanceChallengeView: View {
                 }
             }
         }
-        .onAppear(perform: startMusic)
-        .onDisappear {
-            // A real alarm's song stops with the alarm (`stopRinging`).
-            if !RingtonePlayer.shared.isRinging { RingtonePlayer.shared.stopPreview() }
-        }
-        .onChange(of: detector.isFinished) { _, done in
-            if done, !RingtonePlayer.shared.isRinging { RingtonePlayer.shared.stopPreview() }
-        }
-    }
-
-    private func startMusic() {
-        let chosen = track ?? DanceTrack.pick(setup.song)
-        track = chosen
-        if setup.showsClose || setup.isFreeWorkout {
-            RingtonePlayer.shared.startPracticeSong(chosen.fileName)
-        } else {
-            RingtonePlayer.shared.setRingSong(chosen.fileName)
-        }
+        .practiceMusic(track?.fileName, setup: setup, finished: detector.isFinished)
+        // (An alarm has settled on a track by now, and is playing it.)
+        .onAppear { if track == nil { track = DanceTrack.pick(setup.song) } }
     }
 
     private var pill: ChallengePill? {

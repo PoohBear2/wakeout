@@ -65,6 +65,17 @@ enum Analytics {
     /// Call once at launch, before the first event.
     @MainActor
     static func configure() {
+        markInstallDateIfNeeded()
+        #if DEBUG && targetEnvironment(simulator)
+        // Test runs (Tests/FlowTests beats dozens of alarms) must not show
+        // up in the live numbers.
+        return
+        #else
+        start()
+        #endif
+    }
+
+    private static func start() {
         #if canImport(FirebaseCore)
         // Needs GoogleService-Info.plist in the app target; without it
         // FirebaseApp.configure() logs an error and does nothing.
@@ -83,8 +94,6 @@ enum Analytics {
                 .build())
         }
         #endif
-
-        markInstallDateIfNeeded()
     }
 
     /// Log a funnel event with optional parameters.

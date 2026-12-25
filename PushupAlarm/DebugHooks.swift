@@ -1,5 +1,6 @@
 #if DEBUG
 import SwiftUI
+import UserNotifications
 
 /// Launch-argument hooks for driving the app without touching it — used to
 /// screenshot and smoke-test every screen from the command line (and handy
@@ -192,6 +193,8 @@ enum DebugHooks {
                         if let e = Exercise(rawValue: arg) {
                             var alarm = Alarm(hour: 7, minute: 0, difficulty: .beginner, exercise: e)
                             alarm.amount = Int(words.count > 2 ? words[2] : "") ?? e.defaultAmount(for: .beginner)
+                            alarm.label = "A"
+                            if let flag = words.last, flag.hasPrefix("song=") { alarm.song = song(from: flag) }
                             engine.debugRing(alarm)
                         }
                     case "quiet":
@@ -205,10 +208,90 @@ enum DebugHooks {
                         NotificationCenter.default.post(name: showOnboarding, object: nil)
                     case "small":   small = arg == "1"; squeeze()
                     case "app":     defaults.set(true, forKey: AppSettings.onboarded)
+                    // Alarms, for Tests/FlowTests. They are found again by name.
+                    case "alarm":   addTestAlarm(words, to: store)
+                    case "alarm-off", "alarm-on", "alarm-delete", "alarm-in":
+                        guard var alarm = store.alarms.first(where: { $0.label == arg }) else {
+                            log("🧪 no alarm called \(arg)"); break
+                        }
+                        switch words[0] {
+                        case "alarm-delete": store.delete(alarm)
+                        case "alarm-in":     // edited to ring that many minutes from now
+                            setTime(of: &alarm, minutesFromNow: Int(words.count > 2 ? words[2] : "") ?? 1)
+                            alarm.isEnabled = true
+                            store.update(alarm)
+                        default:
+                            if alarm.isEnabled != (words[0] == "alarm-on") { store.toggle(alarm) }
+                        }
+                    case "alarms-clear": store.alarms.forEach { store.delete($0) }
+                    case "awake":   engine.confirmAwake()
+                    case "interrupt": RingtonePlayer.shared.debugInterrupt()
+                    case "notify":  UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+                    case "state":   Task { @MainActor in await writeState(token: arg, store: store, stats: stats, engine: engine) }
                     default:        log("🧪 unknown command \(line)")
                     }
                 }
             }
+        }
+    }
+
+    /// `song=<track id>`, or `song=imported`: the first song of the user's own.
+    private static func song(from flag: String) -> String {
+        let song = String(flag.dropFirst(5))
+        return song == "imported" ? (AlarmSound.custom.first?.id ?? "none imported") : song
+    }
+
+    private static func setTime(of alarm: inout Alarm, minutesFromNow minutes: Int) {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: Date().addingTimeInterval(TimeInterval(minutes * 60)))
+        alarm.hour = c.hour ?? 7
+        alarm.minute = c.minute ?? 0
+    }
+
+    /// `alarm <name> <exercise> <amount> <minutes from now> [check=<min>] [song=<id>] [daily]`
+    @MainActor
+    private static func addTestAlarm(_ words: [String], to store: AlarmStore) {
+        guard words.count > 4, let exercise = Exercise(rawValue: words[2]) else { return log("🧪 bad alarm \(words)") }
+        var alarm = Alarm(hour: 7, minute: 0, difficulty: .beginner, exercise: exercise)
+        setTime(of: &alarm, minutesFromNow: Int(words[4]) ?? 1)
+        alarm.label = words[1]
+        alarm.amount = Int(words[3]) ?? exercise.defaultAmount(for: .beginner)
+        for flag in words.dropFirst(5) {
+            if flag == "daily" { alarm.repeatDays = Set(Weekday.allCases) }
+            if flag == "surprise" { alarm.surprise = true }
+            if flag.hasPrefix("check=") { alarm.wakeCheckMinutes = Int(flag.dropFirst(6)) ?? 0 }
+            if flag.hasPrefix("song=") { alarm.song = song(from: flag) }
+        }
+        store.add(alarm)
+    }
+
+    /// `state <token>`: everything an alarm test has to know, as
+    /// Documents/state.json — above all what the SYSTEM still has queued,
+    /// which is what rings when the app is closed.
+    @MainActor
+    private static func writeState(token: String, store: AlarmStore, stats: StatsStore, engine: AlarmEngine) async {
+        var daemon: [String] = []
+        #if canImport(AlarmKit)
+        if #available(iOS 26.0, *) { daemon = await AlarmKitScheduler.shared.debugRegistrations() }
+        #endif
+        let pending = await UNUserNotificationCenter.current().pendingNotificationRequests().map(\.identifier)
+        let state: [String: Any] = [
+            "token": token,
+            "ringing": engine.challengeIsUp ? (engine.ringingAlarm?.label ?? "") : "",
+            "exercise": engine.challengeIsUp ? (engine.ringingAlarm?.exercise.rawValue ?? "") : "",
+            "success": engine.completion != nil && engine.ringingAlarm != nil,
+            "sound": RingtonePlayer.shared.debugNowPlaying,
+            "volumeHeld": SystemVolume.shared.isLocked,
+            "owed": engine.unsatisfiedAlarmID?.uuidString ?? "",
+            "wakeCheck": engine.wakeCheck.map { check in store.alarms.first { $0.id == check.alarmID }?.label ?? "gone" } ?? "",
+            "daemon": daemon,
+            "againNotifications": pending.filter { $0.hasPrefix("rering-") }.count,
+            "wakeCheckNotification": pending.contains("wake-check"),
+            "done": stats.events.filter(\.isCompleted).count,
+            "alarms": store.alarms.map { ["id": $0.id.uuidString, "name": $0.label, "on": $0.isEnabled, "time": String(format: "%02d:%02d", $0.hour, $0.minute),
+                                          "next": $0.nextFireDate()?.timeIntervalSince1970 ?? 0] as [String: Any] },
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys, .prettyPrinted]) {
+            try? data.write(to: URL.documentsDirectory.appending(path: "state.json"), options: .atomic)
         }
     }
 

@@ -3,10 +3,10 @@ import AVFoundation
 
 /// Local-notification sounds must be aiff/wav/caf, ≤ 30 s, in the bundle or
 /// in the app container's `Library/Sounds`. The bundled library is IMA4 CAF
-/// already, so this only matters for IMPORTED songs (mp3/m4a): the
-/// notification "volley" — the audible channel on an UNLOCKED phone — gets a
-/// CAF copy written into `Library/Sounds` the first time the song is
-/// scheduled (trimmed to the first 29 s), then reused.
+/// already, so this matters for IMPORTED songs (mp3/m4a) and for the few
+/// bundled songs longer than that, which iOS would replace with its own
+/// sound: they get a CAF copy written into `Library/Sounds` the first time
+/// they are scheduled (the first 29 s), then reused.
 enum NotificationSoundExporter {
     /// Longest a notification sound may be. Anything longer is cut.
     private static let maxSeconds: Double = 29
@@ -19,14 +19,10 @@ enum NotificationSoundExporter {
     }
 
     /// The notification sound file name for `sound`, exporting it if needed.
-    /// Bundled .wav tones are usable as-is. Returns nil when the export
-    /// fails (caller falls back to the Classic tone).
+    /// Bundled tones that are short enough are usable as-is. Returns nil when
+    /// the export fails (caller falls back to the Classic tone).
     static func notificationSoundName(for sound: AlarmSound) -> String? {
-        // Bundled IMA4 .caf / .wav files are already valid notification sounds.
-        if !sound.isCustom {
-            let ext = (sound.fileName as NSString).pathExtension.lowercased()
-            if ["caf", "wav", "aiff", "aif"].contains(ext) { return sound.fileName }
-        }
+        if !needsCopy(sound) { return sound.fileName }
         guard let source = sound.url else { return nil }
 
         // Key on the file's name + size so a re-imported song with the same
@@ -34,7 +30,7 @@ enum NotificationSoundExporter {
         let size = (try? FileManager.default.attributesOfItem(atPath: source.path)[.size] as? Int) ?? 0
         let stem = sound.isCustom
             ? "custom2-\(source.deletingPathExtension().lastPathComponent)-\(size)"
-            : (sound.fileName as NSString).deletingPathExtension
+            : "short-" + (sound.fileName as NSString).deletingPathExtension
         let safeStem = stem.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
         let name = String(safeStem) + ".caf"
         let dest = soundsDirectory.appendingPathComponent(name)
@@ -48,6 +44,23 @@ enum NotificationSoundExporter {
             return nil
         }
     }
+
+    /// Whether iOS can't play this sound's own file for an alarm or a banner:
+    /// it isn't in the bundle, isn't a format it takes there, or is too long.
+    static func needsCopy(_ sound: AlarmSound) -> Bool {
+        if sound.isCustom { return true }
+        lock.lock(); defer { lock.unlock() }
+        if let known = needsCopy[sound.fileName] { return known }
+        let ext = (sound.fileName as NSString).pathExtension.lowercased()
+        var needed = !["caf", "wav", "aiff", "aif"].contains(ext)
+        if !needed, let url = sound.url, let file = try? AVAudioFile(forReading: url) {
+            needed = Double(file.length) / file.processingFormat.sampleRate > maxSeconds
+        }
+        needsCopy[sound.fileName] = needed
+        return needed
+    }
+    private static let lock = NSLock()
+    private static var needsCopy: [String: Bool] = [:]
 
     /// Decode `source` to 16-bit PCM and write it as a CAF, capped at
     /// `maxSeconds` and peak-normalised (an import from before the importer
@@ -75,6 +88,14 @@ enum NotificationSoundExporter {
         if abs(gain - 1) > 0.01 {
             for c in 0..<Int(format.channelCount) {
                 for i in 0..<got { data[c][i] = max(-1, min(1, data[c][i] * gain)) }
+            }
+        }
+
+        // A song cut short bows out instead of breaking off.
+        if input.length > frames {
+            let fade = min(got, Int(format.sampleRate * 1.5))
+            for c in 0..<Int(format.channelCount) {
+                for i in 0..<fade { data[c][got - fade + i] *= Float(fade - i) / Float(fade) }
             }
         }
 
