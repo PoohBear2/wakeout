@@ -1,6 +1,19 @@
 import SwiftUI
 import AVFoundation
 
+extension AVCaptureDevice {
+    /// All the way out, on whichever camera and format is in use. The system
+    /// trims the edges of ultra-wide pictures to straighten their lines:
+    /// that is off too. Asked for once more after the session has started,
+    /// which is when a preset may have had its own say.
+    nonisolated func openUpWide() {
+        guard (try? lockForConfiguration()) != nil else { return }
+        defer { unlockForConfiguration() }
+        if isGeometricDistortionCorrectionSupported { isGeometricDistortionCorrectionEnabled = false }
+        videoZoomFactor = minAvailableVideoZoomFactor
+    }
+}
+
 /// A SwiftUI wrapper around an `AVCaptureVideoPreviewLayer` that shows the live
 /// camera feed for the given session.
 struct CameraPreview: UIViewRepresentable {

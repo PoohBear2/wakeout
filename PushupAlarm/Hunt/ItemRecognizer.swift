@@ -16,10 +16,13 @@ enum ItemRecognizer {
 
     /// Look at the whole photo, and again at the middle of it: the thing
     /// being shown is usually in the centre, but not always filling it.
+    /// `wide`: an ultra-wide photo, whose middle half is what the normal
+    /// lens would have taken, so that is looked at in the same two ways.
     static func look(at image: CGImage, orientation: CGImagePropertyOrientation = .up,
-                     for item: HuntItem) throws -> Verdict {
+                     for item: HuntItem, wide: Bool = false) throws -> Verdict {
         var best = 0.0
-        for region in [CGRect(x: 0, y: 0, width: 1, height: 1), CGRect(x: 0.18, y: 0.18, width: 0.64, height: 0.64)] {
+        for share in wide ? [1, 0.5, 0.32] : [1, 0.64] {
+            let region = CGRect(x: (1 - share) / 2, y: (1 - share) / 2, width: share, height: share)
             let seen = try labels(in: image, orientation: orientation, region: region)
             for (label, needed) in item.labels {
                 best = max(best, (seen[label] ?? 0) / needed)

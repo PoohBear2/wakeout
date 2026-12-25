@@ -90,7 +90,7 @@ class Flow: XCTestCase {
             sleep(10)
         }
         for _ in 0..<2 {      // the system's own "allow alarms / notifications?"
-            let allow = springboard.buttons["Allow"]
+            let allow = springboard.buttons["Allow"].firstMatch
             if allow.waitForExistence(timeout: 1.5) { allow.tap() }
         }
     }
@@ -125,8 +125,17 @@ class Flow: XCTestCase {
     /// (developer.apple.com/forums/thread/849449). Switched on the way a
     /// person who said no would do it: the app's own card → Settings.
     func allowAlarms() {
+        // Never asked yet: the card's own button asks, for alarms and camera.
+        if app.staticTexts["Your alarms can’t ring"].firstMatch.waitForExistence(timeout: 3), app.buttons["Continue"].firstMatch.exists {
+            app.buttons["Continue"].firstMatch.tap()
+            for _ in 0..<3 {
+                let allow = springboard.buttons["Allow"].firstMatch
+                if allow.waitForExistence(timeout: 3) { allow.tap() }
+            }
+        }
         let open = app.buttons["Open Settings"].firstMatch
-        guard open.waitForExistence(timeout: 6) else { return }     // already allowed
+        guard app.staticTexts["Your alarms can’t ring"].firstMatch.waitForExistence(timeout: 4),
+              open.waitForExistence(timeout: 4) else { return }     // already allowed
         open.tap()
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         let alarms = settings.switches.matching(NSPredicate(format: "label CONTAINS[c] 'alarm'")).firstMatch
@@ -140,11 +149,12 @@ class Flow: XCTestCase {
         }
         XCTAssertTrue(alarms.waitForExistence(timeout: 15), "“Open Settings” did not lead to the alarm switch: \(settings.debugDescription)")
         for _ in 0..<4 where alarms.value as? String == "0" {      // the switch, not the row around it
-            alarms.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
+            alarms.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -48, dy: 0)).tap()
             sleep(2)
         }
         app.activate()
-        XCTAssertTrue(open.waitForNonExistence(timeout: 10), "alarms are allowed, but the app still says they can't ring")
+        // (The button may stay for the camera, which a simulator does not have.)
+        XCTAssertTrue(app.staticTexts["Your alarms can’t ring"].firstMatch.waitForNonExistence(timeout: 10), "alarms are allowed, but the app still says they can't ring")
     }
 
     private static var askedForBanners = false
@@ -154,7 +164,7 @@ class Flow: XCTestCase {
         if !Self.askedForBanners {      // the "alarm still on" banners need permission
             Self.askedForBanners = true
             send("notify")
-            let allow = springboard.buttons["Allow"]
+            let allow = springboard.buttons["Allow"].firstMatch
             if allow.waitForExistence(timeout: 3) { allow.tap() }
             allowAlarms()
         }

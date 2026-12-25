@@ -55,9 +55,9 @@ struct CelebrationView: View {
     let info: CelebrationInfo
     var onDone: () -> Void
 
-    @State private var appeared = false
-    /// Today's star drops into the week a moment after everything else.
-    @State private var starLanded = false
+    /// Everything on this screen moves to the victory tune: see `Party`.
+    @State private var party = Party()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.requestReview) private var requestReview
     @EnvironmentObject private var stats: StatsStore
 
@@ -84,14 +84,28 @@ struct CelebrationView: View {
                 screen(logo: 68)
             }
             .fillsPad()
+            .coordinateSpace(.named(Party.stage))
         }
+        .environment(\.party, party)
         .onAppear {
             #if DEBUG
             DebugHooks.mark("celebration appeared")
             #endif
-            RingtonePlayer.shared.playVictory(soft: info.isBedtime)
-            withAnimation(.spring(response: 0.5, dampingFraction: 0.6)) { appeared = true }
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.55).delay(0.75)) { starLanded = true }
+            party.calm = info.isBedtime
+            if reduceMotion { party.still = 1000 }
+            RingtonePlayer.shared.playVictory(soft: info.isBedtime) { music in
+                AlarmEngine.trace("party: the tune starts on beat \(party.start == nil ? 0 : party.beat(music))")
+                party.align(to: music)
+            }
+        }
+        .task {
+            // The show starts with the tune — and without it, if the tune is
+            // not there in no time: nothing here may wait for a sound.
+            try? await Task.sleep(for: .seconds(0.35))
+            if party.start == nil { party.start = Date() }
+            try? await Task.sleep(for: .seconds(Party.over * Party.beatLength))
+            guard !Task.isCancelled else { return }
+            party.isOver = true
         }
         .onDisappear { RingtonePlayer.shared.stopVictory() }
         .onAppActivity { active in if !active { RingtonePlayer.shared.stopVictory() } }
@@ -108,9 +122,10 @@ struct CelebrationView: View {
         }
         #endif
         .task {
-            // Let the checkmark land and the numbers sink in, then ask.
+            // Once the last chord has been danced to: a sheet over the
+            // middle of the show would spoil the very moment it asks about.
             guard info.askForRating else { return }
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            try? await Task.sleep(for: .seconds((Party.finale + 3) * Party.beatLength))
             guard !Task.isCancelled else { return }
             RatingPrompt.markAsked()
             Analytics.log(.ratingPromptShown)
@@ -120,39 +135,35 @@ struct CelebrationView: View {
 
     private func screen(logo: CGFloat) -> some View {
         VStack(spacing: logo > 90 ? 13 : 9) {
-            Spacer(minLength: 0)
+            Spacer(minLength: logo * 0.3)   // to jump in
 
             brand(logo: logo)
 
             VStack(spacing: 7) {
-                Text(headline)
-                    .font(.system(size: 27, weight: .heavy, design: .rounded))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                    .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+                Cheer(text: headline)
                 Text(info.completedAt.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute().locale(AppLanguage.current.locale)))
                     .font(.footnote.weight(.bold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .padding(.horizontal, 13).padding(.vertical, 6)
                     .background(.black.opacity(0.18), in: Capsule())
+                    .entrance(at: 5)
             }
             .foregroundStyle(.white)
 
             HStack(spacing: 12) {
-                streakCard.modifier(PopIn(shown: appeared, order: 1, tilt: -2.2))
-                workCard.modifier(PopIn(shown: appeared, order: 2, tilt: 2.2))
+                streakCard.entrance(at: 1, from: CGSize(width: -120, height: 0), tilt: -2.2, rock: -1)
+                workCard.entrance(at: 2, from: CGSize(width: 120, height: 0), tilt: 2.2, rock: 1)
             }
             .padding(.top, 3)
 
             if let report = info.report {
-                coachCard(report).modifier(PopIn(shown: appeared, order: 3))
+                coachCard(report).entrance(at: 3, from: CGSize(width: 0, height: 60))
             } else {
-                WeekStars(days: week, landed: starLanded)
+                WeekStars(days: week)
                     .padding(.horizontal, 10).padding(.vertical, 9)
                     .sticker()
-                    .modifier(PopIn(shown: appeared, order: 3))
+                    .entrance(at: 3, from: CGSize(width: 0, height: 60))
                     .accessibilityHidden(true)   // the streak says it
             }
 
@@ -165,14 +176,18 @@ struct CelebrationView: View {
                     .minimumScaleFactor(0.7)
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .sticker(corner: 17, lip: 3)
+                    .entrance(at: 3.5, from: CGSize(width: 0, height: 40))
             }
 
             Spacer(minLength: 8)
 
+            // First on: nobody has to sit through the show to get out.
             HStack(spacing: 12) {
                 ShareButton
+                    .entrance(at: 0.25, from: CGSize(width: 0, height: 70))
                 Button(action: onDone) { Text(L("Done")) }
                     .buttonStyle(StickerButtonStyle(fill: look.pop))
+                    .entrance(at: 0, from: CGSize(width: 0, height: 70))
             }
         }
         .padding(.horizontal, 22)
@@ -188,25 +203,25 @@ struct CelebrationView: View {
     }
 
     private var streakCard: some View {
-        statCard(number: "\(info.streak)", label: L("day streak"), detail: nil) { FlameBuddy(size: 50) }
+        statCard(number: info.streak, label: L("day streak"), detail: nil) { FlameBuddy(size: 50) }
     }
 
     /// What just got done, and how much of it there has been in all.
     private var workCard: some View {
         let counted = info.exercise.kind == .reps && info.exercise != .hunt
-        return statCard(number: counted ? "\(info.pushups)" : nil,
+        return statCard(number: counted ? info.pushups : nil,
                         label: counted ? info.exercise.noun : info.exercise.amountText(info.pushups),
                         detail: L("%@ in total", totalSoFar)) {
             ExerciseBadge(exercise: info.exercise, size: 52)
         }
     }
 
-    private func statCard<Art: View>(number: String?, label: String, detail: String?, @ViewBuilder art: () -> Art) -> some View {
+    private func statCard<Art: View>(number: Int?, label: String, detail: String?, @ViewBuilder art: () -> Art) -> some View {
         HStack(spacing: 9) {
             art()
             VStack(alignment: .leading, spacing: 0) {
                 if let number {
-                    Text(number)
+                    CountUp(value: number, from: 4)
                         .font(.system(size: 32, weight: .heavy, design: .rounded))
                         .monospacedDigit()
                 }
@@ -241,32 +256,12 @@ struct CelebrationView: View {
         }
     }
 
-    /// Who got you up, and that it is done: the app's logo with a tick on
-    /// its corner, and its name in big letters.
+    /// Who got you up, and that it is done: the app's logo come alive, with
+    /// a tick on its corner, and its name in big letters.
     private func brand(logo: CGFloat) -> some View {
         VStack(spacing: logo * 0.07) {
-            Image("AppLogo")
-                .resizable()
-                .scaledToFit()
-                .frame(width: logo, height: logo)
-                .clipShape(RoundedRectangle(cornerRadius: logo * 0.24, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: logo * 0.24, style: .continuous)
-                    .strokeBorder(.white.opacity(0.9), lineWidth: max(3, logo * 0.03)))
-                .shadow(color: .black.opacity(0.28), radius: logo * 0.14, y: logo * 0.07)
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: logo * 0.17, weight: .black))
-                        .foregroundStyle(.white)
-                        .frame(width: logo * 0.34, height: logo * 0.34)
-                        .background(Circle().fill(Color(red: 0.16, green: 0.76, blue: 0.42)))
-                        .overlay(Circle().strokeBorder(.white, lineWidth: max(3, logo * 0.03)))
-                        .shadow(color: .black.opacity(0.2), radius: 5, y: 2)
-                        .offset(x: logo * 0.11, y: logo * 0.09)
-                        .scaleEffect(appeared ? 1 : 0.2)
-                        .opacity(appeared ? 1 : 0)
-                }
-                .scaleEffect(appeared ? 1 : 0.7)
-            Wordmark(size: 28 + logo * 0.29, season: look.season)
+            LiveLogo(size: logo, season: look.season)
+            PartyWordmark(size: 28 + logo * 0.29, season: look.season)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Wakeout")
@@ -332,70 +327,6 @@ struct CelebrationView: View {
     private var totalSoFar: String {
         let total = max(stats.totalsByExercise[info.exercise] ?? 0, info.pushups)
         return info.exercise.kind == .hold ? Exercise.durationText(total) : "\(total)"
-    }
-}
-
-/// Lands with a bounce, one after another, and stays a little crooked.
-private struct PopIn: ViewModifier {
-    let shown: Bool
-    let order: Int
-    var tilt = 0.0
-
-    func body(content: Content) -> some View {
-        content
-            .rotationEffect(.degrees(shown ? tilt : tilt * 5))
-            .scaleEffect(shown ? 1 : 0.4)
-            .opacity(shown ? 1 : 0)
-            .animation(.spring(response: 0.45, dampingFraction: 0.58).delay(0.12 * Double(order)), value: shown)
-    }
-}
-
-/// A burst of confetti falling once, with the look's own little things in
-/// it: hearts, snowflakes, bats. Pure function of time on a Canvas —
-/// no per-particle state — and silent under Reduce Motion.
-struct ConfettiView: View {
-    var season: Season = .classic
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var start = Date()
-    private let colors: [Color] = [.yellow, .pink, .mint, .orange, .cyan, .white]
-
-    var body: some View {
-        if reduceMotion {
-            Color.clear
-        } else {
-            TimelineView(.animation) { tl in
-                Canvas { ctx, size in
-                    let t = tl.date.timeIntervalSince(start)
-                    guard t < 4.5 else { return }
-                    for i in 0..<70 {
-                        // Cheap deterministic "random" per piece.
-                        let a = Double((i * 7919) % 1000) / 1000
-                        let b = Double((i * 104729) % 1000) / 1000
-                        let c = Double((i * 1299709) % 1000) / 1000
-                        let delay = a * 0.6
-                        let life = t - delay
-                        guard life > 0 else { continue }
-                        let x = size.width * (0.05 + 0.9 * b) + sin(life * (2 + c * 3) + a * 6) * 18
-                        let y = -20 + life * (180 + 220 * c) + life * life * 40
-                        guard y < size.height + 20 else { continue }
-                        let fade = max(0, min(1, 4.5 - t))
-                        var piece = ctx
-                        piece.opacity = fade
-                        piece.translateBy(x: x, y: y)
-                        piece.rotate(by: .radians(life * (3 + a * 5)))
-                        if i % 3 == 0 {
-                            piece.scaleBy(x: 0.75 + 0.45 * c, y: 0.75 + 0.45 * c)
-                            ThemeBit.draw(piece, season, i / 3, flap: t, sleepy: false)
-                            continue
-                        }
-                        let rect = CGRect(x: -4, y: -6, width: 8, height: 12)
-                        piece.fill(Path(roundedRect: rect, cornerRadius: 2),
-                                   with: .color(colors[i % colors.count]))
-                    }
-                }
-            }
-            .onAppear { start = Date() }
-        }
     }
 }
 

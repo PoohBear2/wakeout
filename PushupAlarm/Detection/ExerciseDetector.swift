@@ -40,6 +40,12 @@ final class ExerciseDetector: ObservableObject {
     /// The live capture session driving the preview; nil until the camera
     /// starts (and after stop).
     @Published private(set) var session: AVCaptureSession?
+    /// The camera picture's short side over its long one.
+    var pictureShape: CGFloat {
+        guard let format = (session?.inputs.first as? AVCaptureDeviceInput)?.device.activeFormat else { return 0.75 }
+        let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        return d.width > 0 && d.height > 0 ? CGFloat(min(d.width, d.height)) / CGFloat(max(d.width, d.height)) : 0.75
+    }
     /// Camera access is denied or restricted.
     @Published private(set) var cameraDenied = false
 
@@ -191,6 +197,7 @@ final class ExerciseDetector: ObservableObject {
             }
             await Task.detached(priority: .userInitiated) {
                 built.startRunning()
+                (built.inputs.first as? AVCaptureDeviceInput)?.device.openUpWide()
             }.value
             guard !Task.isCancelled, self.processor === processor else {
                 // stop() ran while the camera was starting: tear down the
@@ -372,8 +379,6 @@ final class ExerciseDetector: ObservableObject {
                 // and every frame runs a Core ML pass.
                 device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 24)
                 device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 24)
-                // Zoomed all the way out.
-                device.videoZoomFactor = device.minAvailableVideoZoomFactor
                 device.unlockForConfiguration()
             } catch {
                 session.sessionPreset = .hd1280x720
@@ -381,6 +386,7 @@ final class ExerciseDetector: ObservableObject {
         } else {
             session.sessionPreset = .hd1280x720
         }
+        device.openUpWide()
         #if DEBUG
         let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
         print(String(format: "📷 camera: %@ (%@) %dx%d, field of view %.1f°, zoom %.2f (min %.2f), center stage %@",

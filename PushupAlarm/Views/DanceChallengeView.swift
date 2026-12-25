@@ -21,7 +21,8 @@ struct DanceChallengeView: View {
                     .opacity(detector.state.holding ? 0.9 : 0.5)
             }
         } header: {
-            VStack(spacing: 10) {
+            // In the upper right corner, out of the dancer's way.
+            VStack(alignment: .trailing, spacing: 8) {
                 DanceClock(held: detector.state.heldSeconds,
                            target: setup.isFreeWorkout ? nil : setup.targetAmount,
                            running: detector.state.holding, season: season)
@@ -34,6 +35,7 @@ struct DanceChallengeView: View {
                         .background(.black.opacity(0.35), in: Capsule())
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .practiceMusic(track?.fileName, setup: setup, finished: detector.isFinished)
         // (An alarm has settled on a track by now, and is playing it.)
@@ -65,33 +67,39 @@ private struct DanceClock: View {
     let target: Int?
     let running: Bool
     let season: Season
+    private let size: CGFloat = Layout.isPad ? 132 : 100
 
     var body: some View {
+        let line = size * 0.085
         let fraction = target.map { min(1, held / Double(max(1, $0))) } ?? 0
         ZStack {
-            Circle().fill(.black.opacity(0.35))
-            Circle().stroke(.white.opacity(0.22), lineWidth: 10)
+            Circle().fill(.black.opacity(0.5))
+            Circle().stroke(.white.opacity(0.25), lineWidth: line)
             Circle()
                 .trim(from: 0, to: fraction)
                 .stroke(running ? AnyShapeStyle(AngularGradient(colors: season.accentColors + [season.accentColors[0]], center: .center))
                                 : AnyShapeStyle(Color.white.opacity(0.75)),
-                        style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                        style: StrokeStyle(lineWidth: line, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(.linear(duration: 0.15), value: fraction)
             VStack(spacing: 0) {
                 Text(Exercise.clockText(held))
-                    .font(.system(size: 42, weight: .heavy, design: .rounded))
+                    .font(.system(size: size * 0.33, weight: .heavy, design: .rounded))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                 if let target {
                     Text("/ " + Exercise.clockText(Double(target)))
-                        .font(.caption.weight(.bold))
+                        .font(.system(size: size * 0.135, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white.opacity(0.85))
                 }
             }
             .foregroundStyle(.white)
+            .padding(.horizontal, line * 1.4)
         }
-        .frame(width: 130, height: 130)
+        .frame(width: size, height: size)
+        .padding(line / 2)      // the ring is drawn half outside
         .shadow(color: running ? season.accent.opacity(0.7) : .black.opacity(0.3), radius: running ? 18 : 8)
         .animation(.easeInOut(duration: 0.3), value: running)
         .accessibilityElement(children: .combine)

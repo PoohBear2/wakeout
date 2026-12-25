@@ -43,7 +43,7 @@ final class AlarmTests: Flow {
     }
     func testGamesTurnTheAlarmOff() { beatEach([("flight", 3), ("dance", 15), ("hunt", 1)]) }
     func testExercisesTurnTheAlarmOff1() { beatEach([("pushup", 3), ("squat", 3), ("jumpingJack", 4), ("lunge", 3)]) }
-    func testExercisesTurnTheAlarmOff2() { beatEach([("situp", 3), ("highKnees", 4), ("plank", 10)]) }
+    func testExercisesTurnTheAlarmOff2() { beatEach([("situp", 3), ("highKnees", 4), ("plank", 10), ("burpee", 3)]) }
 
     /// Sitting still never turns it off.
     func testDoingNothingKeepsItRinging() {

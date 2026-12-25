@@ -84,28 +84,29 @@ struct ExerciseChallengeView: View {
 
     var body: some View {
         ZStack {
-            if let session = detector.session {
-                CameraPreview(session: session)
-                    .ignoresSafeArea()
-            } else {
-                // No camera yet (or the simulator): the exercise's colour,
-                // dimmed, instead of a dead black screen.
-                LinearGradient(colors: [exercise.tint.opacity(0.55), .black],
-                               startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-            }
-            // What the pose model sees, drawn on the user's own picture:
-            // green once it has locked on to them.
-            SkeletonOverlay(feed: detector.skeleton, sideways: landscape,
-                            color: seesEnough ? Color(red: 0.35, green: 0.95, blue: 0.55) : .white)
+            // Round the picture, and until there is one: the exercise's
+            // colour, dimmed, instead of a dead black screen.
+            Color.black.ignoresSafeArea()
+            LinearGradient(colors: [exercise.tint.opacity(0.55), .black],
+                           startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
 
-            // The season's particles drift over the camera feed — faint,
-            // never in the way — in the same frame as the HUD.
-            oriented {
-                SeasonalBackdrop(subtle: true, transparent: true)
+            // The picture is never turned, so it is laid out on the screen
+            // as it is: below the banner section, which for a phone on its
+            // side runs along the screen's right edge.
+            if landscape {
+                HStack(spacing: 0) {
+                    picture(alignment: .bottom)
+                    Color.clear.frame(width: BannerSection<EmptyView, EmptyView>.height)
+                }
+                .ignoresSafeArea()
+            } else {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: BannerSection<EmptyView, EmptyView>.height)
+                    picture(alignment: .top)
+                }
+                .ignoresSafeArea(edges: .bottom)
             }
-            .allowsHitTesting(false)
 
             oriented { hud }
         }
@@ -185,62 +186,42 @@ struct ExerciseChallengeView: View {
         }
     }
 
+    /// The whole camera picture, with what the pose model sees drawn on it:
+    /// green once it has locked on to the user.
+    private func picture(alignment: Alignment) -> some View {
+        // On its side a phone is so wide and low that filling it would cut
+        // the person in half: there the whole picture shows, from the banner
+        // to the bottom, with the count beside it.
+        CameraPicture(shape: detector.pictureShape, alignment: alignment, fills: !Layout.isPad && !landscape) {
+            ZStack {
+                if let session = detector.session {
+                    CameraPreview(session: session)
+                } else {
+                    Color.white.opacity(0.06)
+                }
+                SkeletonOverlay(feed: detector.skeleton, sideways: landscape,
+                                color: seesEnough ? Color(red: 0.35, green: 0.95, blue: 0.55) : .white)
+            }
+        }
+    }
+
     // MARK: - HUD
 
     private var hud: some View {
         ZStack {
-            // Legibility gradient for the HUD's top and bottom edges.
-            LinearGradient(
-                colors: [.black.opacity(0.6), .clear, .black.opacity(0.7)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-
-            guide
-
-            ZStack {
-                // Practice: no close — Finish is the only way out, and it's
-                // always there (nothing done just closes).
-                if showsClose, !isFreeWorkout {
-                    CloseChallengeButton { dismiss() }
-                        .padding(.leading, landscape ? 0 : -6)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-
-                if landscape {
-                    // On its side there is no height to spare under the
-                    // banner: the count goes in the corner, off the person
-                    // (and clear of the status bar at the phone's top).
-                    WakeoutBanner()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    counter
-                        .padding(.leading, showsClose && !isFreeWorkout ? 100 : 44)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                } else {
-                    VStack(spacing: 8) {
-                        WakeoutBanner()
-                        counter
+            VStack(spacing: 0) {
+                BannerSection {
+                    // Practice: no close — Finish is the only way out, and
+                    // it's always there (nothing done just closes).
+                    if showsClose, !isFreeWorkout {
+                        CloseChallengeButton { dismiss() }
+                            .padding(.leading, landscape ? 40 : 0)   // clear of the phone's own top
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                } trailing: {
+                    guideButton.padding(.trailing, landscape ? 14 : 0)
                 }
-
-                guideButton
-
-                VStack(spacing: 10) {
-                    statusPill
-                    HStack {
-                        Spacer()
-                        if showEmergency, onEmergencyExit != nil {
-                            SkipAlarmButton { confirmingEmergency = true }
-                        }
-                        if isFreeWorkout { FinishPracticeButton { finishFreeWorkout() } }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                stage
             }
-            .padding(landscape ? 20 : 16)
-            .padding(.top, landscape ? 0 : 6)
 
             // Camera access denied: respect the choice — explain in context
             // why the camera is needed, offer a user-initiated route to
@@ -266,6 +247,72 @@ struct ExerciseChallengeView: View {
         .animation(.easeInOut(duration: 0.18), value: showGuide)
     }
 
+    /// Everything below the banner section, over (or beside) the picture.
+    private var stage: some View {
+        ZStack {
+            // The season's particles drift over the camera feed — faint,
+            // never in the way.
+            SeasonalBackdrop(subtle: true, transparent: true)
+                .allowsHitTesting(false)
+
+            if landscape {
+                // The picture leaves a wide strip free on the left: count,
+                // hint and buttons go there, and nothing covers the person.
+                GeometryReader { area in
+                    let picture = CameraPicture<EmptyView>.size(in: CGSize(width: area.size.height, height: area.size.width),
+                                                                shape: detector.pictureShape)
+                    HStack(spacing: 0) {
+                        VStack(spacing: 14) {
+                            Spacer(minLength: 0)
+                            counter
+                            statusPill
+                            Spacer(minLength: 0)
+                            waysOut
+                        }
+                        .padding(.leading, 44)      // clear of the status bar at the phone's top
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ZStack { guide }
+                            .frame(width: picture.height)
+                            .frame(maxHeight: .infinity)
+                    }
+                }
+            } else {
+                // Legibility gradient for the HUD's top and bottom edges.
+                LinearGradient(
+                    colors: [.black.opacity(0.45), .clear, .black.opacity(0.6)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+
+                guide
+
+                ZStack {
+                    counter
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    VStack(spacing: 10) {
+                        statusPill
+                        HStack { Spacer(); waysOut }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    private var waysOut: some View {
+        HStack(spacing: 10) {
+            if showEmergency, onEmergencyExit != nil {
+                SkipAlarmButton { confirmingEmergency = true }
+            }
+            if isFreeWorkout { FinishPracticeButton { finishFreeWorkout() } }
+        }
+    }
+
     /// The centre of the screen: what to do.
     @ViewBuilder
     private var guide: some View {
@@ -273,10 +320,18 @@ struct ExerciseChallengeView: View {
             // The dotted silhouette — always showing the next position to
             // reach. Green while locked in during alignment, and flashing
             // green each time a position is hit.
-            PushupSilhouetteView(
-                pose: detector.state.target == .peak ? .bottom : .top,
-                highlighted: detector.state.aligning || hitFlash
-            )
+            GeometryReader { area in
+                // It grows and shrinks with the picture it lies on. (On its
+                // side it is given exactly the picture's place.)
+                let upright = CameraPicture<EmptyView>.size(in: area.size, shape: detector.pictureShape)
+                PushupSilhouetteView(
+                    pose: detector.state.target == .peak ? .bottom : .top,
+                    highlighted: detector.state.aligning || hitFlash
+                )
+                .frame(width: landscape ? area.size.width : upright.width,
+                       height: landscape ? area.size.height : upright.height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
         } else if showGuide {
             // Asked for with the info button; a tap anywhere on it (or the
             // button again) puts it away. Never shown unasked: the picture
@@ -287,10 +342,8 @@ struct ExerciseChallengeView: View {
         }
     }
 
-    /// Shows / hides the how-to card. Top-right of the HUD, which is a free
-    /// corner for every exercise in both orientations (close is top-left,
-    /// the count top-centre or top-left, the banner at the top, status and
-    /// Finish along the bottom).
+    /// Shows / hides the how-to card. In the banner section, on the right
+    /// (close is on the left).
     @ViewBuilder
     private var guideButton: some View {
         if exercise != .pushup {
@@ -311,9 +364,6 @@ struct ExerciseChallengeView: View {
                     .foregroundStyle(showGuide ? .black : .white)
             }
             .accessibilityLabel(L("How to do it"))
-            .frame(height: WakeoutBanner.height)
-            .padding(.trailing, landscape ? 0 : -6)   // room beside the banner on a small phone
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
     }
 

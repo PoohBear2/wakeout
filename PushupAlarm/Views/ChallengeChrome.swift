@@ -108,11 +108,79 @@ struct WakeoutBanner: View {
         .background(Capsule().fill(MascotArt.ink).offset(y: h * 0.055)
             .shadow(color: .black.opacity(0.35), radius: 8, y: 3))
         .fixedSize()
+        .accessibilityHidden(true)
+        // Read out once, and exactly as big as it is (without its shadow).
+        .overlay {
+            Color.clear
+                .accessibilityElement()
+                .accessibilityLabel("Wakeout")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("wakeout-banner")
+        }
         .allowsHitTesting(false)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Wakeout")
-        .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("wakeout-banner")
+    }
+}
+
+/// The top of every challenge screen: the logo and the name in a section of
+/// their own, with the screen's small buttons beside them. Never on top of
+/// the camera picture, which starts where this ends.
+struct BannerSection<Leading: View, Trailing: View>: View {
+    var season: Season = .current
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+
+    static var height: CGFloat { WakeoutBanner.height + 18 }
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                leading()
+                Spacer(minLength: 0)
+                trailing()
+            }
+            .padding(.horizontal, 9)
+            WakeoutBanner(season: season)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.height)
+        .background(season.gradient.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) { MascotArt.ink.frame(height: 3).allowsHitTesting(false) }
+    }
+}
+
+/// Where the camera picture goes, below the banner section. Upright on a
+/// phone it fills everything down to the very bottom edge; otherwise the
+/// whole picture shows, as big as fits, with nothing of it cut off. The
+/// preview and whatever is drawn on it get the same frame, so they line up.
+struct CameraPicture<Content: View>: View {
+    /// The picture's short side over its long one.
+    var shape: CGFloat = 0.75
+    var alignment = Alignment.top
+    var fills = !Layout.isPad
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        GeometryReader { area in
+            let size = fills ? area.size : Self.size(in: area.size, shape: shape)
+            content()
+                .frame(width: size.width, height: size.height)
+                .clipped()
+                .overlay { Rectangle().strokeBorder(.white.opacity(fills ? 0 : 0.22), lineWidth: 1).allowsHitTesting(false) }
+                #if DEBUG
+                .overlay {      // for Tests/FlowTests
+                    Color.clear.allowsHitTesting(false)
+                        .accessibilityElement().accessibilityIdentifier("camera-picture")
+                }
+                #endif
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        }
+    }
+
+    /// Upright on a phone; on an iPad the picture turns with the screen.
+    static func size(in area: CGSize, shape: CGFloat) -> CGSize {
+        let ratio = Layout.isPad && area.width > area.height ? 1 / shape : shape
+        let width = min(area.width, area.height * ratio)
+        return CGSize(width: width, height: width / ratio)
     }
 }
 
@@ -359,28 +427,41 @@ struct CameraGameScreen<Scene: View, Header: View>: View {
 
     var body: some View {
         ZStack {
-            if let session = detector.session {
-                CameraPreview(session: session)
-                    .ignoresSafeArea()
-                // A breath of the theme over the room.
-                LinearGradient(colors: season.backdropColors(dark: true), startPoint: .top, endPoint: .bottom)
-                    .opacity(0.22)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-            } else {
-                #if DEBUG
-                DebugCameraBackground(detector: detector, season: season)
-                #else
-                CameraGamePlaceholder(season: season)
-                #endif
+            CameraGamePlaceholder(season: season)
+
+            VStack(spacing: 0) {
+                BannerSection(season: season) {
+                    if setup.showsClose, !setup.isFreeWorkout {
+                        CloseChallengeButton { dismiss() }
+                    }
+                } trailing: { EmptyView() }
+
+                ZStack {
+                    CameraPicture(shape: detector.pictureShape) {
+                        ZStack {
+                            if let session = detector.session {
+                                CameraPreview(session: session)
+                                // A breath of the theme over the room.
+                                LinearGradient(colors: season.backdropColors(dark: true), startPoint: .top, endPoint: .bottom)
+                                    .opacity(0.22)
+                                    .allowsHitTesting(false)
+                            } else {
+                                #if DEBUG
+                                DebugCameraBackground(detector: detector, season: season)
+                                #else
+                                CameraGamePlaceholder(season: season)
+                                #endif
+                            }
+                            scene()
+                        }
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+
+                    SeasonalBackdrop(season: season, subtle: true, transparent: true)
+
+                    hud
+                }
             }
-
-            SeasonalBackdrop(season: season, subtle: true, transparent: true)
-
-            scene()
-                .ignoresSafeArea()
-
-            hud
 
             if detector.cameraDenied {
                 CameraDeniedCard(
@@ -436,15 +517,7 @@ struct CameraGameScreen<Scene: View, Header: View>: View {
 
     private var hud: some View {
         ZStack {
-            if setup.showsClose, !setup.isFreeWorkout {
-                CloseChallengeButton { dismiss() }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-
-            VStack(spacing: 10) {
-                WakeoutBanner(season: season)
-                header()
-            }
+            header()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
             VStack(spacing: 10) {
@@ -463,7 +536,6 @@ struct CameraGameScreen<Scene: View, Header: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .padding(16)
-        .padding(.top, 6)
     }
 
     private func finishPractice() {

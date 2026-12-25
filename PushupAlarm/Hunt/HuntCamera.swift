@@ -15,12 +15,16 @@ final class HuntCamera: NSObject, ObservableObject {
     struct Shot {
         let image: CGImage
         let orientation: CGImagePropertyOrientation
+        /// Taken with the ultra-wide (0.5×) lens: things are half as big.
+        var wide = false
     }
 
     /// A new one for every session: an output still held by a session that
     /// is shutting down cannot join the next.
     private var output: AVCapturePhotoOutput?
     private var device: AVCaptureDevice?
+    /// The camera whose torch is used: the same one, if it has it.
+    private var light: AVCaptureDevice?
     private var starting: Task<Void, Never>?
     private var horizon: HorizonLevelRotation?
     private var waiting: ((Shot?) -> Void)?
@@ -41,14 +45,15 @@ final class HuntCamera: NSObject, ObservableObject {
             let output = AVCapturePhotoOutput()
             let built = await Task.detached(priority: .userInitiated) { Self.makeSession(device: device, output: output) }.value
             guard !Task.isCancelled, let built else { return }
-            await Task.detached(priority: .userInitiated) { built.startRunning() }.value
+            await Task.detached(priority: .userInitiated) { built.startRunning(); device.openUpWide() }.value
             guard !Task.isCancelled else {
                 Task.detached { built.stopRunning() }
                 return
             }
             self.output = output
             self.device = device
-            hasTorch = device.hasTorch
+            light = device.hasTorch ? device : AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+            hasTorch = light?.hasTorch == true
             session = built
             // The photo comes out upright however the phone is held.
             horizon = HorizonLevelRotation(device: device, previewLayer: nil) { [weak output] angle in
@@ -70,10 +75,11 @@ final class HuntCamera: NSObject, ObservableObject {
         session = nil
         output = nil
         device = nil
+        light = nil
     }
 
     func setTorch(_ on: Bool) {
-        guard let device, device.hasTorch, device.isTorchAvailable || !on else { torchOn = false; return }
+        guard let device = light, device.hasTorch, device.isTorchAvailable || !on else { torchOn = false; return }
         do {
             try device.lockForConfiguration()
             device.torchMode = on ? .on : .off
@@ -101,11 +107,15 @@ final class HuntCamera: NSObject, ObservableObject {
     private func finish(_ shot: Shot?) {
         let done = waiting
         waiting = nil
+        var shot = shot
+        shot?.wide = device?.deviceType == .builtInUltraWideCamera
         done?(shot)
     }
 
+    /// The back camera that sees the most: the ultra-wide where there is one.
     private nonisolated static func camera() -> AVCaptureDevice? {
-        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+        AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
             ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
     }
 

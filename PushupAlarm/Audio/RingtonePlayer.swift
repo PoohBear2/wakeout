@@ -322,7 +322,9 @@ final class RingtonePlayer: NSObject {
     private var victoryWanted = false
 
     /// The success screen's tune, once through. `soft` is the bedtime one.
-    func playVictory(soft: Bool = false) {
+    /// `heard`: when its first note comes out of the speaker (AirPods are a
+    /// good moment behind the phone), for the screen to dance to.
+    func playVictory(soft: Bool = false, heard: @escaping (Date) -> Void = { _ in }) {
         guard !isRinging, !victoryWanted, let url = Self.url(forFile: ChallengeMusic.victory) else { return }
         victoryWanted = true
         stopPreview()
@@ -339,6 +341,7 @@ final class RingtonePlayer: NSObject {
                 return
             }
             victoryPlayer = player
+            heard(Date().addingTimeInterval(AVAudioSession.sharedInstance().outputLatency))
             AlarmEngine.trace("victory: playing \(ChallengeMusic.victory)")
             let end = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.stopVictory() } }
             victoryEnd = end

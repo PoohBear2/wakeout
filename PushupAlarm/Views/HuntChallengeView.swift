@@ -35,18 +35,20 @@ struct HuntChallengeView: View {
     private let pool = HuntStore.available()
     /// Only a real alarm owes an item; practice is free to play.
     private var isAlarm: Bool { !setup.showsClose && !setup.isFreeWorkout }
-    /// Where the banner sits on every challenge screen, and where it ends.
-    private static let bannerTop: CGFloat = 22
-    private static var belowBanner: CGFloat { bannerTop + WakeoutBanner.height + 10 }
     private var showsCamera: Bool { [.camera, .checking, .wrong, .unsure, .right].contains(phase) }
 
     var body: some View {
         ZStack {
-            if showsCamera { finder } else { machine }
-
-            WakeoutBanner(season: season)
-                .padding(.top, Self.bannerTop)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            VStack(spacing: 0) {
+                BannerSection(season: season) {
+                    if setup.showsClose || setup.isFreeWorkout {
+                        CloseChallengeButton { dismiss() }
+                    }
+                } trailing: { EmptyView() }
+                ZStack {
+                    if showsCamera { finder } else { machine }
+                }
+            }
 
             exits
 
@@ -115,7 +117,7 @@ struct HuntChallengeView: View {
             .padding(.bottom, 64)
             .readableColumn(Layout.narrowColumn)
             .fillsPad()
-            .padding(.top, Self.belowBanner)
+            .padding(.top, 8)
         }
     }
 
@@ -228,20 +230,24 @@ struct HuntChallengeView: View {
     private var finder: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let session = camera.session {
-                CameraPreview(session: session).ignoresSafeArea()
+            CameraPicture {
+                ZStack {
+                    Color.white.opacity(0.06)
+                    if let session = camera.session {
+                        CameraPreview(session: session)
+                    }
+                    if let photo, phase != .camera {
+                        Color.clear.overlay {
+                            Image(uiImage: photo).resizable().scaledToFill()
+                        }
+                        .clipped()
+                    }
+                    Color.white.opacity(flash ? 0.85 : 0).allowsHitTesting(false)
+                }
             }
-            if let photo, phase != .camera {
-                Image(uiImage: photo)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    .clipped()
-                    .ignoresSafeArea()
-            }
-            Color.white.opacity(flash ? 0.85 : 0).ignoresSafeArea().allowsHitTesting(false)
-            LinearGradient(colors: [.black.opacity(0.55), .clear, .clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+            .ignoresSafeArea(edges: .bottom)
+            LinearGradient(colors: [.black.opacity(0.35), .clear, .clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
 
             VStack(spacing: 14) {
@@ -257,7 +263,7 @@ struct HuntChallengeView: View {
                     .background(season.gradient, in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.4), lineWidth: 1))
                     .shadow(radius: 8)
-                    .padding(.horizontal, 56)
+                    .padding(.horizontal, 20)
                 Spacer()
                 // Without a camera there is only the card that says so.
                 if phase == .camera, !camera.denied { corners }
@@ -265,7 +271,7 @@ struct HuntChallengeView: View {
                 if !camera.denied { verdict }
                 if phase == .camera, !camera.denied { controls } else if phase == .wrong || phase == .unsure { retry }
             }
-            .padding(.top, Self.belowBanner)
+            .padding(.top, 14)
             .padding(.bottom, 64)
         }
     }
@@ -375,7 +381,7 @@ struct HuntChallengeView: View {
             }
             #endif
             let verdict = await Task.detached(priority: .userInitiated) {
-                try? ItemRecognizer.look(at: shot.image, orientation: shot.orientation, for: item)
+                try? ItemRecognizer.look(at: shot.image, orientation: shot.orientation, for: item, wide: shot.wide)
             }.value
             settle(verdict)
         }
@@ -416,17 +422,12 @@ struct HuntChallengeView: View {
 
     private var exits: some View {
         ZStack {
-            if setup.showsClose || setup.isFreeWorkout {
-                CloseChallengeButton { dismiss() }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
             if showSkip, setup.onEmergencyExit != nil, phase != .right {
                 SkipAlarmButton { confirmingSkip = true }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
         }
-        .padding([.horizontal, .bottom], 16)
-        .padding(.top, Self.bannerTop)
+        .padding(16)
     }
 
     #if DEBUG

@@ -422,7 +422,12 @@ enum Layout {
     static let column: CGFloat = 700
     /// A narrower column for forms and single-purpose screens.
     static let narrowColumn: CGFloat = 560
-    static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    static var isPad: Bool {
+        #if DEBUG
+        if DebugHooks.phone != nil { return false }
+        #endif
+        return UIDevice.current.userInterfaceIdiom == .pad
+    }
 }
 
 extension View {

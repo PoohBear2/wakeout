@@ -163,6 +163,7 @@ enum DebugHooks {
         remote = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
             MainActor.assumeIsolated {
                 if small { squeeze() }
+                if phone != nil { fitPhone() }
                 guard let text = try? String(contentsOf: file, encoding: .utf8), text.hasSuffix("\n") else { return }
                 try? FileManager.default.removeItem(at: file)
                 for line in text.split(separator: "\n") {
@@ -207,6 +208,7 @@ enum DebugHooks {
                         defaults.set(false, forKey: AppSettings.onboarded)
                         NotificationCenter.default.post(name: showOnboarding, object: nil)
                     case "small":   small = arg == "1"; squeeze()
+                    case "phone":   phone = words.count > 2 ? CGSize(width: Double(arg) ?? 393, height: Double(words[2]) ?? 852) : nil; fitPhone()
                     case "app":     defaults.set(true, forKey: AppSettings.onboarded)
                     // Alarms, for Tests/FlowTests. They are found again by name.
                     case "alarm":   addTestAlarm(words, to: store)
@@ -292,6 +294,31 @@ enum DebugHooks {
         ]
         if let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys, .prettyPrinted]) {
             try? data.write(to: URL.documentsDirectory.appending(path: "state.json"), options: .atomic)
+        }
+    }
+
+    /// `phone 440 956`: on an iPad, the app in a window the size of an iPhone
+    /// and laid out as on one, its notch and home bar included. `phone` ends it.
+    static var phone: CGSize?
+    @MainActor
+    private static func fitPhone() {
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            let all = scene.screen.bounds
+            for window in scene.windows where !window.isHidden {
+                let want = phone.map { CGRect(x: ((all.width - $0.width) / 2).rounded(), y: ((all.height - $0.height) / 2).rounded(), width: $0.width, height: $0.height) } ?? all
+                if window.frame != want { window.frame = want; window.clipsToBounds = true }
+                let notch = (phone?.height ?? 0) > 700
+                var top = window.rootViewController
+                while let v = top {
+                    // What the system itself keeps free, without what is added here.
+                    let all = v.view.safeAreaInsets, mine = v.additionalSafeAreaInsets
+                    let inset = phone == nil ? UIEdgeInsets.zero
+                        : UIEdgeInsets(top: (notch ? 59 : 20) - (all.top - mine.top), left: 0,
+                                       bottom: (notch ? 34 : 0) - (all.bottom - mine.bottom), right: 0)
+                    if v.additionalSafeAreaInsets != inset { v.additionalSafeAreaInsets = inset }
+                    top = v.presentedViewController
+                }
+            }
         }
     }
 

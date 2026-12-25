@@ -80,28 +80,63 @@ struct Wordmark: View {
     /// The white rim, the shadow and the look's little things (stars,
     /// snowflakes…) on it, for lying on a picture. Off: just the letters.
     var sticker = true
+    /// Only some of the layers it is painted in, and only one of the
+    /// letters: `PartyWordmark` moves them one by one.
+    var parts = Part.all
+    var letter: Int?
 
-    private var lettering: Text {
-        Text(verbatim: "Wakeout").font(.system(size: size, weight: .heavy)).tracking(-2 + size * 0.03)
+    struct Part: OptionSet, Hashable {
+        let rawValue: Int
+        static let rim = Part(rawValue: 1), edge = Part(rawValue: 2), face = Part(rawValue: 4), bits = Part(rawValue: 8)
+        static let all: Part = [.rim, .edge, .face, .bits]
     }
+
+    static let name = "Wakeout"
+
+    /// The name, or one letter of it where it stands in the name.
+    static func lettering(_ size: CGFloat, only letter: Int? = nil) -> some View {
+        text(size, only: letter).lineLimit(1).fixedSize()
+    }
+    private static func text(_ size: CGFloat, only letter: Int? = nil) -> Text {
+        var s = AttributedString(name)
+        s.foregroundColor = letter == nil ? .black : .clear
+        if let letter {
+            let at = s.index(s.startIndex, offsetByCharacters: letter)
+            s[at..<s.index(at, offsetByCharacters: 1)].foregroundColor = .black
+        }
+        return Text(s).font(.system(size: size, weight: .heavy)).tracking(-2 + size * 0.03)
+    }
+
+    /// The foot of a letter, which it turns and grows about.
+    static func pivot(of letter: Int) -> UnitPoint { UnitPoint(x: middles[letter], y: 0.8) }
+    /// The middle of each letter, as a share of the name's width.
+    private static let middles: [CGFloat] = {
+        #if canImport(UIKit)
+        let font = UIFont.systemFont(ofSize: 72, weight: .heavy)
+        #else
+        let font = NSFont.systemFont(ofSize: 72, weight: .heavy)
+        #endif
+        let ends = (0...name.count).map { (String(name.prefix($0)) as NSString).size(withAttributes: [.font: font]).width }
+        return (0..<name.count).map { (ends[$0] + ends[$0 + 1]) / 2 / ends[name.count] }
+    }()
 
     var body: some View {
         let room = size * 0.62
-        lettering
-            .lineLimit(1)
-            .fixedSize()
+        Self.lettering(size)
             .hidden()
             .padding(room)
             .overlay {
                 Canvas { context, area in
-                    Self.draw(in: context, area: area, size: size, season: season, sticker: sticker, text: context.resolve(lettering.foregroundColor(.black)))
+                    Self.draw(in: context, area: area, size: size, season: season, sticker: sticker, parts: parts,
+                              text: context.resolve(Self.text(size, only: letter)))
                 }
             }
             .padding(-room)
             .accessibilityHidden(true)
     }
 
-    static func draw(in c: GraphicsContext, area: CGSize, size: CGFloat, season: Season, sticker: Bool = true, text: GraphicsContext.ResolvedText) {
+    static func draw(in c: GraphicsContext, area: CGSize, size: CGFloat, season: Season, sticker: Bool = true, parts: Part = .all,
+                     text: GraphicsContext.ResolvedText) {
         let mid = CGPoint(x: area.width / 2, y: area.height / 2)
         // Capital height only: where the paint has to be.
         let wide = text.measure(in: CGSize(width: 10_000, height: 10_000)).width
@@ -121,12 +156,27 @@ struct Wordmark: View {
             }
         }
 
-        if sticker {
+        if sticker, parts.contains(.rim) {
             var soft = c
             soft.addFilter(.shadow(color: .black.opacity(0.28), radius: size * 0.09, y: size * 0.07))
             letters(.white, grow: size * 0.085, in: soft)
         }
-        letters(MascotArt.ink, grow: size * 0.042, dy: size * 0.018, in: c)
+        if parts.contains(.edge) { letters(MascotArt.ink, grow: size * 0.042, dy: size * 0.018, in: c) }
+        if parts.contains(.face) { face(c, area, mid, box, size, season, sticker, text) }
+        guard sticker, parts.contains(.bits) else { return }
+        // Two of the look's little things, perched on the first and last letters.
+        for (x, y, k, turn, n) in [(0.52, -0.44, 1.25, 0.32, 1), (-0.53, 0.36, 1.0, -0.4, 2)] as [(CGFloat, CGFloat, CGFloat, Double, Int)] {
+            var at = c
+            at.translateBy(x: mid.x + wide * x, y: mid.y + size * y); at.rotate(by: .radians(turn))
+            at.scaleBy(x: size * k / 58, y: size * k / 58)
+            // Valentine's odd hearts are the pink of its own sky.
+            ThemeBit.draw(at, season, season == .valentines ? 2 : n, sleepy: false)
+        }
+    }
+
+    /// The paint, and what lies on it.
+    private static func face(_ c: GraphicsContext, _ area: CGSize, _ mid: CGPoint, _ box: CGRect, _ size: CGFloat, _ season: Season,
+                             _ sticker: Bool, _ text: GraphicsContext.ResolvedText) {
         c.drawLayer { layer in
             layer.draw(text, at: mid)
             layer.blendMode = .sourceAtop
@@ -145,15 +195,6 @@ struct Wordmark: View {
             layer.draw(text, at: CGPoint(x: mid.x, y: mid.y + size * crust.1))
             layer.blendMode = .sourceIn
             layer.fill(Path(CGRect(origin: .zero, size: area)), with: .color(crust.0))
-        }
-        guard sticker else { return }
-        // Two of the look's little things, perched on the first and last letters.
-        for (x, y, k, turn, n) in [(0.52, -0.44, 1.25, 0.32, 1), (-0.53, 0.36, 1.0, -0.4, 2)] as [(CGFloat, CGFloat, CGFloat, Double, Int)] {
-            var at = c
-            at.translateBy(x: mid.x + wide * x, y: mid.y + size * y); at.rotate(by: .radians(turn))
-            at.scaleBy(x: size * k / 58, y: size * k / 58)
-            // Valentine's odd hearts are the pink of its own sky.
-            ThemeBit.draw(at, season, season == .valentines ? 2 : n, sleepy: false)
         }
     }
 
@@ -315,12 +356,11 @@ struct FlameBuddy: View {
     }
 }
 
-/// The last seven days, a star for each one won.
+/// The last seven days, a star for each one won: they jump up in turn with
+/// the cheering, and today's drops in when the tune starts its second half.
 struct WeekStars: View {
     /// Oldest first; the last one is today.
     let days: [(letter: String, done: Bool)]
-    /// Today's star lands when this turns true.
-    let landed: Bool
 
     var body: some View {
         HStack(spacing: 4) {
@@ -346,12 +386,32 @@ struct WeekStars: View {
                     }
                     .frame(height: today ? 34 : 28)
                     .frame(height: 34)
-                    .scaleEffect(today && !landed ? 2.4 : 1)
-                    .opacity(today && !landed ? 0 : 1)
-                    .rotationEffect(.degrees(today && !landed ? -70 : 0))
+                    .modifier(StarStep(index: index, today: today, done: day.done))
                 }
                 .frame(maxWidth: .infinity)
             }
+        }
+    }
+}
+
+private struct StarStep: ViewModifier {
+    let index: Int
+    let today: Bool
+    let done: Bool
+    @Environment(\.party) private var party
+
+    func body(content: Content) -> some View {
+        TimelineView(.animation(paused: party.isPaused)) { timeline in
+            let beat = party.isOver ? 1000 : party.beat(timeline.date)
+            // Today's comes down from above, turning, and lands on beat 8.
+            let fall = today ? 1 - Beat.ease(beat, 7.1, 8) : 0, land = today ? Beat.jump(beat - 8, 1) : 0
+            let hop = done && !today ? Beat.jump(beat - 4.5 - Double(index) * 0.4, 1) : 0
+            let cheer = done ? Beat.jump(beat - Party.finale - Double(index) * 0.12, 1.2) : 0
+            content
+                .rotationEffect(.degrees(-200 * fall + 360 * (done ? Beat.ease(beat, Party.finale + Double(index) * 0.12, Party.finale + 1.2 + Double(index) * 0.12) : 0)))
+                .scaleEffect(1 + 1.9 * fall + 0.35 * land + 0.25 * hop + 0.25 * cheer)
+                .offset(y: -46 * fall - 7 * hop - 8 * cheer)
+                .opacity(today ? min(1, max(0, (beat - 7.1) * 5)) : 1)
         }
     }
 }
