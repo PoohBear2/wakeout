@@ -27,6 +27,17 @@ struct PushupAlarmApp: App {
     init() {
         Season.applyFirstLaunchDefault()
         Analytics.configure()
+        // The pose model is got ready now, in the background, so a challenge
+        // never waits for it (the first load after an install takes seconds).
+        Task.detached(priority: .utility) {
+            #if DEBUG
+            let began = Date()
+            #endif
+            _ = PoseEstimator.bundledModel
+            #if DEBUG
+            DebugHooks.log(String(format: "📷 pose model loaded in %.2f s", Date().timeIntervalSince(began)))
+            #endif
+        }
     }
 
     var body: some Scene {

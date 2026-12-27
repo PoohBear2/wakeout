@@ -148,15 +148,17 @@ struct BannerSection<Leading: View, Trailing: View>: View {
     }
 }
 
-/// Where the camera picture goes, below the banner section. Upright on a
-/// phone it fills everything down to the very bottom edge; otherwise the
-/// whole picture shows, as big as fits, with nothing of it cut off. The
-/// preview and whatever is drawn on it get the same frame, so they line up.
+/// Where the camera picture goes, below the banner section. It fills
+/// everything from one side of the screen to the other and down to the very
+/// bottom edge, on a phone and on an iPad alike (whichever way the iPad is
+/// turned). Only a phone lying on its side shows the whole picture instead,
+/// as big as fits (`fills: false`). The preview and whatever is drawn on it
+/// get the same frame, so they line up.
 struct CameraPicture<Content: View>: View {
     /// The picture's short side over its long one.
     var shape: CGFloat = 0.75
     var alignment = Alignment.top
-    var fills = !Layout.isPad
+    var fills = true
     @ViewBuilder let content: () -> Content
 
     var body: some View {

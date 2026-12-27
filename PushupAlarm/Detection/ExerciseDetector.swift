@@ -163,6 +163,9 @@ final class ExerciseDetector: ObservableObject {
         if startSimulationIfRequested() { return }
         #endif
         isStarting = true
+        #if DEBUG
+        let began = Date()
+        #endif
         startMotion()
         let focus: PoseEstimator.Focus = exercise == .pushup ? .arms : .body
         let rotation: CGFloat = exercise.placement == .landscape ? 180 : 90
@@ -195,6 +198,12 @@ final class ExerciseDetector: ObservableObject {
                 isStarting = false
                 return
             }
+            // The preview gets the session BEFORE the camera starts, so its
+            // picture is there with the very first frame. (Handed over once
+            // the camera is already running, the preview has to be wired in
+            // afterwards and stays empty for a moment longer.) Until that
+            // first frame it is see-through: the screen's own colours show.
+            session = built
             await Task.detached(priority: .userInitiated) {
                 built.startRunning()
                 (built.inputs.first as? AVCaptureDeviceInput)?.device.openUpWide()
@@ -205,8 +214,10 @@ final class ExerciseDetector: ObservableObject {
                 Task.detached { built.stopRunning() }
                 return
             }
-            session = built
             isStarting = false
+            #if DEBUG
+            DebugHooks.log(String(format: "📷 camera picture up %.2f s after the challenge opened", Date().timeIntervalSince(began)))
+            #endif
             // The preview is a mirror; the detection frames are whatever
             // the data connection says they are.
             skeleton.flipped = built.outputs.first?.connection(with: .video)?.isVideoMirrored != true
@@ -740,11 +751,17 @@ final class SkeletonFeed: ObservableObject {
 /// keypoints back; the detector hops them to the main actor.
 private final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
                                     @unchecked Sendable {
-    private let estimator: PoseEstimator
+    /// Made on the video queue, with the first frame, and only ever used
+    /// there. NOT in `init`: loading the pose model can take seconds the
+    /// first time after an install (Core ML prepares it for the device),
+    /// and the camera picture must not wait for that. The picture is on
+    /// screen at once; the counting joins it when the model is ready.
+    private var estimator: PoseEstimator?
+    private let focus: PoseEstimator.Focus
     private let onFrame: (PoseFrame) -> Void
 
     init(focus: PoseEstimator.Focus, onFrame: @escaping (PoseFrame) -> Void) {
-        estimator = PoseEstimator(focus: focus)
+        self.focus = focus
         self.onFrame = onFrame
     }
 
@@ -757,6 +774,17 @@ private final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBuff
         autoreleasepool {
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+            let estimator = self.estimator ?? {
+                #if DEBUG
+                let began = Date()
+                #endif
+                let made = PoseEstimator(focus: focus)
+                self.estimator = made
+                #if DEBUG
+                DebugHooks.log(String(format: "📷 first frame; pose model ready after %.2f s", Date().timeIntervalSince(began)))
+                #endif
+                return made
+            }()
             onFrame(estimator.estimate(pixelBuffer, time: time))
         }
     }

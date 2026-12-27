@@ -192,7 +192,7 @@ struct ExerciseChallengeView: View {
         // On its side a phone is so wide and low that filling it would cut
         // the person in half: there the whole picture shows, from the banner
         // to the bottom, with the count beside it.
-        CameraPicture(shape: detector.pictureShape, alignment: alignment, fills: !Layout.isPad && !landscape) {
+        CameraPicture(shape: detector.pictureShape, alignment: alignment, fills: !landscape) {
             ZStack {
                 if let session = detector.session {
                     CameraPreview(session: session)
