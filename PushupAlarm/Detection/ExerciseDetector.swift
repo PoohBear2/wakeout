@@ -4,6 +4,8 @@ import Combine
 import QuartzCore
 import CoreMedia
 import CoreMotion
+import UIKit
+import os
 
 /// The camera side of exercise detection.
 ///
@@ -155,7 +157,14 @@ final class ExerciseDetector: ObservableObject {
     }
 
     func start() {
-        guard session == nil, !isStarting, !isFinished else { return }
+        guard !isStarting, !isFinished else { return }
+        if let session {
+            // In front again with a camera from before. It is only kept if
+            // it is really working: one that has stopped is replaced, and
+            // one that has shown nothing yet is given a few seconds to.
+            if session.isRunning { armWatchdog() } else { restartCamera("it was not running when the app came to the front") }
+            return
+        }
         // (The hunt has its own, back-facing camera: `HuntCamera`.)
         guard exercise != .hunt else { return }
         if exercise == .flight { startTicking() }
@@ -190,9 +199,9 @@ final class ExerciseDetector: ObservableObject {
             }
             self.processor = processor
             let queue = videoQueue
-            let built = await Task.detached(priority: .userInitiated) {
+            let built = await CameraQueue.run {
                 Self.makeSession(processor: processor, queue: queue, rotation: rotation)
-            }.value
+            }
             guard !Task.isCancelled, self.processor === processor else { return }
             guard let built else {
                 isStarting = false
@@ -204,17 +213,18 @@ final class ExerciseDetector: ObservableObject {
             // afterwards and stays empty for a moment longer.) Until that
             // first frame it is see-through: the screen's own colours show.
             session = built
-            await Task.detached(priority: .userInitiated) {
+            watch(built)
+            await CameraQueue.run {
                 built.startRunning()
-                (built.inputs.first as? AVCaptureDeviceInput)?.device.openUpWide()
-            }.value
+            }
             guard !Task.isCancelled, self.processor === processor else {
                 // stop() ran while the camera was starting: tear down the
                 // session we just built instead of leaking a running camera.
-                Task.detached { built.stopRunning() }
+                CameraQueue.stop(built)
                 return
             }
             isStarting = false
+            armWatchdog()
             #if DEBUG
             DebugHooks.log(String(format: "📷 camera picture up %.2f s after the challenge opened", Date().timeIntervalSince(began)))
             #endif
@@ -239,14 +249,107 @@ final class ExerciseDetector: ObservableObject {
         }
     }
 
+    // MARK: - A camera that stays up
+
+    /// The camera can fail without anyone having closed it: the system
+    /// reports an error while it starts (very likely as the app is still on
+    /// its way to the front, opened by a ringing alarm), or takes it away
+    /// for a while and does not give it back. Nothing used to listen, and
+    /// `start()` took any session at all as a working one, so the picture
+    /// stayed black until the screen was closed. Now a session that fails is
+    /// replaced, at most `maxRestarts` times in a row.
+    private var sessionObservers: [NSObjectProtocol] = []
+    private var watchdog: Task<Void, Never>?
+    private var restarts = 0
+    private static let maxRestarts = 3
+    /// How long a running camera may show nothing before it is replaced.
+    private static let firstPictureWithin: TimeInterval = 4
+
+    private func watch(_ session: AVCaptureSession) {
+        unwatch()
+        let center = NotificationCenter.default
+        sessionObservers = [
+            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: .main) { [weak self] note in
+                let error = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.localizedDescription ?? "unknown"
+                let failed = note.object as? AVCaptureSession
+                MainActor.assumeIsolated { self?.cameraFailed(failed, "error: \(error)") }
+            },
+            center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: .main) { note in
+                let reason = note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int ?? 0
+                Self.trace("camera interrupted (reason \(reason))")
+            },
+            center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: .main) { [weak self] note in
+                let resumed = note.object as? AVCaptureSession
+                Self.trace("camera interruption ended (running: \(resumed?.isRunning == true))")
+                MainActor.assumeIsolated {
+                    guard let self, let resumed, self.session === resumed else { return }
+                    if resumed.isRunning { self.armWatchdog() } else { self.cameraFailed(resumed, "it did not come back after an interruption") }
+                }
+            },
+        ]
+    }
+
+    private func unwatch() {
+        sessionObservers.forEach(NotificationCenter.default.removeObserver)
+        sessionObservers = []
+        watchdog?.cancel()
+        watchdog = nil
+    }
+
+    private func cameraFailed(_ failed: AVCaptureSession?, _ reason: String) {
+        guard let failed, session === failed else { return }
+        // Behind another app there is no camera to be had: `start()` runs
+        // when the app is in front again, and replaces it then.
+        guard UIApplication.shared.applicationState == .active else {
+            Self.trace("camera failed in the background (\(reason)); waiting for the app to come to the front")
+            return
+        }
+        restartCamera(reason)
+    }
+
+    /// A camera that is running but has not delivered a single picture is
+    /// not a working camera. (While the system is holding it back, e.g.
+    /// behind the lock screen, it is left alone: it resumes by itself.)
+    private func armWatchdog() {
+        guard let session, let processor, !processor.sawPicture else { return }
+        watchdog?.cancel()
+        watchdog = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.firstPictureWithin))
+            guard !Task.isCancelled, let self, self.session === session, self.processor === processor,
+                  !processor.sawPicture, !session.isInterrupted,
+                  UIApplication.shared.applicationState == .active else { return }
+            self.restartCamera(String(format: "no picture %.0f s after it started", Self.firstPictureWithin))
+        }
+    }
+
+    private func restartCamera(_ reason: String) {
+        guard restarts < Self.maxRestarts, !isFinished else {
+            Self.trace("camera NOT restarted (\(reason)): gave up after \(restarts) tries")
+            return
+        }
+        let attempt = restarts + 1
+        Self.trace("camera restart \(attempt) — \(reason)")
+        stop()
+        restarts = attempt
+        start()
+    }
+
+    private nonisolated static func trace(_ line: String) {
+        #if DEBUG
+        DebugHooks.log("📷 " + line)
+        #endif
+    }
+
     func stop() {
         startTask?.cancel()
         startTask = nil
+        unwatch()
+        restarts = 0
         ticker?.invalidate()
         ticker = nil
         motion.stopDeviceMotionUpdates()
         if let session {
-            Task.detached { session.stopRunning() }
+            CameraQueue.stop(session)
         }
         session = nil
         processor = nil
@@ -369,6 +472,7 @@ final class ExerciseDetector: ObservableObject {
 
         let session = AVCaptureSession()
         session.beginConfiguration()
+        session.keepCameraWhenNotAlone()
 
         guard session.canAddInput(input) else { return nil }
         session.addInput(input)
@@ -397,7 +501,7 @@ final class ExerciseDetector: ObservableObject {
         } else {
             session.sessionPreset = .hd1280x720
         }
-        device.openUpWide()
+        // Nothing else is touched: no zoom, no lens settings. The regular picture.
         #if DEBUG
         let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
         print(String(format: "📷 camera: %@ (%@) %dx%d, field of view %.1f°, zoom %.2f (min %.2f), center stage %@",
@@ -759,6 +863,10 @@ private final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBuff
     private var estimator: PoseEstimator?
     private let focus: PoseEstimator.Focus
     private let onFrame: (PoseFrame) -> Void
+    /// The camera has delivered at least one picture (whether or not the
+    /// pose model was ready for it).
+    private let seen = OSAllocatedUnfairLock(initialState: false)
+    var sawPicture: Bool { seen.withLock { $0 } }
 
     init(focus: PoseEstimator.Focus, onFrame: @escaping (PoseFrame) -> Void) {
         self.focus = focus
@@ -771,6 +879,7 @@ private final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBuff
         // Core ML + Vision autorelease buffers on EVERY frame; this
         // background video queue never drains them on its own, so at 24 fps
         // they pile up until iOS kills the app. Drain them per frame.
+        seen.withLock { $0 = true }
         autoreleasepool {
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds

@@ -1,16 +1,39 @@
 import SwiftUI
 import AVFoundation
 
-extension AVCaptureDevice {
-    /// All the way out, on whichever camera and format is in use. The system
-    /// trims the edges of ultra-wide pictures to straighten their lines:
-    /// that is off too. Asked for once more after the session has started,
-    /// which is when a preset may have had its own say.
-    nonisolated func openUpWide() {
-        guard (try? lockForConfiguration()) != nil else { return }
-        defer { unlockForConfiguration() }
-        if isGeometricDistortionCorrectionSupported { isGeometricDistortionCorrectionEnabled = false }
-        videoZoomFactor = minAvailableVideoZoomFactor
+/// Every camera session in the app is built, started and stopped here: one
+/// at a time, in the order asked.
+///
+/// Starting a camera takes a moment, and screens come and go faster than
+/// that (an alarm opening the app sends it to the front, sometimes to the
+/// back and to the front again, within a second; practice hands the camera
+/// to a ringing alarm). On separate threads the old session's stop and the
+/// new one's start ran in whatever order they happened to: a session that
+/// was already given up could finish starting AFTER its replacement and take
+/// the camera away from it, and then be stopped — leaving the screen with a
+/// session that shows nothing, for good. In one line, a stop asked for
+/// before a start always happens before it.
+enum CameraQueue {
+    static let queue = DispatchQueue(label: "wakeout.camera", qos: .userInitiated)
+
+    static func run<T>(_ work: @escaping () -> T) async -> T {
+        await withCheckedContinuation { done in
+            queue.async { done.resume(returning: work()) }
+        }
+    }
+
+    static func stop(_ session: AVCaptureSession) {
+        queue.async { session.stopRunning() }
+    }
+}
+
+extension AVCaptureSession {
+    /// iPad: the camera stays on while another app's window is on screen
+    /// too. Without this the system takes the camera away whenever the app
+    /// is not alone in front, and the picture is black. Call while
+    /// configuring.
+    nonisolated func keepCameraWhenNotAlone() {
+        if isMultitaskingCameraAccessSupported { isMultitaskingCameraAccessEnabled = true }
     }
 }
 
@@ -43,7 +66,7 @@ struct CameraPreview: UIViewRepresentable {
     /// session has stopped on a background queue, and only then let go.
     static func dismantleUIView(_ uiView: PreviewView, coordinator: ()) {
         guard let session = uiView.videoPreviewLayer.session else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
+        CameraQueue.queue.async {
             session.stopRunning()   // no-op if the detector already stopped it
             DispatchQueue.main.async {
                 uiView.videoPreviewLayer.session = nil

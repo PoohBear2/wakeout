@@ -43,11 +43,11 @@ final class HuntCamera: NSObject, ObservableObject {
             denied = !granted
             guard granted, let device = Self.camera() else { return }
             let output = AVCapturePhotoOutput()
-            let built = await Task.detached(priority: .userInitiated) { Self.makeSession(device: device, output: output) }.value
+            let built = await CameraQueue.run { Self.makeSession(device: device, output: output) }
             guard !Task.isCancelled, let built else { return }
-            await Task.detached(priority: .userInitiated) { built.startRunning(); device.openUpWide() }.value
+            await CameraQueue.run { built.startRunning() }
             guard !Task.isCancelled else {
-                Task.detached { built.stopRunning() }
+                CameraQueue.stop(built)
                 return
             }
             self.output = output
@@ -70,7 +70,7 @@ final class HuntCamera: NSObject, ObservableObject {
         horizon = nil
         finish(nil)
         if let session {
-            Task.detached { session.stopRunning() }
+            CameraQueue.stop(session)
         }
         session = nil
         output = nil
@@ -125,6 +125,7 @@ final class HuntCamera: NSObject, ObservableObject {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .photo
+        session.keepCameraWhenNotAlone()
         guard session.canAddInput(input), session.canAddOutput(output) else { return nil }
         session.addInput(input)
         session.addOutput(output)
